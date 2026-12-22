@@ -679,6 +679,9 @@ func (r *runner) print(res muse.Result, asJSON bool) {
 	}
 	for _, s := range append(append([]output.Saved{}, res.Images...), res.Videos...) {
 		fmt.Fprintf(out, "saved %s (%dx%d, %s)\n", s.Path, s.Width, s.Height, size(s.Bytes))
+		if s.Note != "" {
+			fmt.Fprintf(out, "note: %s\n", s.Note)
+		}
 	}
 	for _, s := range res.Audio {
 		fmt.Fprintf(out, "saved %s (%s)\n", s.Path, size(s.Bytes))

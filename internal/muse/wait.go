@@ -14,6 +14,7 @@ type Timing struct {
 	ImageTimeout    time.Duration // give up unless muse is visibly working
 	ImageMax        time.Duration // give up regardless
 	ImageSettle     time.Duration // Stop button gone this long with a new image → done
+	FullImage       time.Duration // the original of a result image may take this long to load; then its preview is saved
 	TextOnlyGrace   time.Duration // idle text-only reply this long → nudge, then refuse
 	ChatTimeout     time.Duration
 	ChatMax         time.Duration
@@ -32,6 +33,7 @@ func DefaultTiming() Timing {
 		ImageTimeout:    4 * time.Minute,
 		ImageMax:        10 * time.Minute,
 		ImageSettle:     3 * time.Second,
+		FullImage:       30 * time.Second,
 		TextOnlyGrace:   10 * time.Second,
 		ChatTimeout:     5 * time.Minute,
 		ChatMax:         10 * time.Minute,

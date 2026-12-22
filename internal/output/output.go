@@ -23,6 +23,7 @@ type Saved struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 	Bytes  int    `json:"bytes"`
+	Note   string `json:"note,omitempty"` // something the caller should know about this file
 }
 
 const supported = ".webp, .png, .jpg or .jpeg"

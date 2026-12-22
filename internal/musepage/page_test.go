@@ -118,7 +118,22 @@ func TestSendImageFlow(t *testing.T) {
 	if !strings.HasPrefix(s.Images[0].Src, "blob:") || lastText(s) != "Here is your image." {
 		t.Fatalf("state %+v", s)
 	}
-	data, err := Download(ctx, s.Images[0].Src)
+	// The chat only shows a 32x24 preview; the original is in the viewer.
+	if s.Images[0].Width != 32 {
+		t.Fatalf("preview %+v", s.Images[0])
+	}
+	checkImage(t, ctx, s.Images[0], 10*time.Second, true, 64, 48)
+	// The viewer is closed, so the chat goes on.
+	if err := Send(ctx, "[fake:chat] thanks"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, ctx, "reply", func(s State) bool { return len(s.AgentTexts) == 2 && !s.Busy })
+}
+
+// checkImage downloads im and checks its size, and that no viewer is left open.
+func checkImage(t *testing.T, ctx context.Context, im Image, wait time.Duration, wantFull bool, w, h int) {
+	t.Helper()
+	data, full, err := DownloadImage(ctx, im.Src, wait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,9 +141,41 @@ func TestSendImageFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := img.Bounds(); b.Dx() != 64 || b.Dy() != 48 {
-		t.Fatalf("size %v", b)
+	if b := img.Bounds(); full != wantFull || b.Dx() != w || b.Dy() != h {
+		t.Fatalf("full %v, size %v; want %v, %dx%d", full, b, wantFull, w, h)
 	}
+	open, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!document.querySelector('[data-hatch-media-lightbox="true"]')`))
+	if err != nil || open {
+		t.Fatalf("viewer still open: %v, %v", open, err)
+	}
+}
+
+func TestDownloadEachOfSeveralImages(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:images] two foxes"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "images", func(s State) bool { return len(s.Images) == 2 && !s.Busy })
+	checkImage(t, ctx, s.Images[0], 10*time.Second, true, 64, 48)
+	checkImage(t, ctx, s.Images[1], 10*time.Second, true, 80, 60)
+}
+
+func TestDownloadImageWithoutViewer(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:image-plain] a fox"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "image", func(s State) bool { return len(s.Images) == 1 && !s.Busy })
+	checkImage(t, ctx, s.Images[0], 10*time.Second, true, 64, 48)
+}
+
+func TestDownloadImageFallsBackToPreview(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:image-stuck] a fox"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "image", func(s State) bool { return len(s.Images) == 1 && !s.Busy })
+	checkImage(t, ctx, s.Images[0], 500*time.Millisecond, false, 32, 24)
 }
 
 func TestAttachKeepsOrder(t *testing.T) {

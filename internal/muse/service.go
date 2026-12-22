@@ -524,7 +524,11 @@ func (s *Service) runImage(ctx context.Context, id string, t *tab, r *ImageReque
 						return output.SaveAudioInDir(data, r.OutputPath, output.ChatFileName(id, res.Title, "speech"))
 					}, &res.Audio
 				}
-				saved, err := s.download(op, im, save)
+				fetch := s.downloadImage
+				if r.Media == MediaVideo || r.Media == MediaVoice {
+					fetch = s.download
+				}
+				saved, err := fetch(op, im, save)
 				if err != nil {
 					return Result{}, err
 				}
@@ -575,7 +579,7 @@ func (s *Service) runChat(ctx context.Context, id string, t *tab, r *ChatRequest
 			}
 			if r.SaveImagesTo != "" {
 				for _, im := range w.NewImages(*snap) {
-					saved, err := s.download(op, im, func(data []byte) (output.Saved, error) {
+					saved, err := s.downloadImage(op, im, func(data []byte) (output.Saved, error) {
 						return output.SaveInDir(data, r.SaveImagesTo, "muse-reply")
 					})
 					if err != nil {
@@ -649,6 +653,25 @@ func (s *Service) download(op context.Context, im musepage.Image, save func([]by
 		return output.Saved{}, err
 	}
 	return save(data)
+}
+
+// previewNote marks a saved image that is not the original.
+const previewNote = "muse did not load the full-size image, so this is only the small preview from the chat; open the chat in muse to get the original"
+
+// downloadImage saves the original of a result image, or its preview with a
+// note when muse does not load the original in time: the image has already
+// used quota.
+func (s *Service) downloadImage(op context.Context, im musepage.Image, save func([]byte) (output.Saved, error)) (output.Saved, error) {
+	data, full, err := musepage.DownloadImage(op, im.Src, s.o.Timing.FullImage)
+	if err != nil {
+		return output.Saved{}, err
+	}
+	saved, err := save(data)
+	if err == nil && !full {
+		s.o.Log.Warn("saved only the preview of an image", "width", saved.Width, "height", saved.Height)
+		saved.Note = previewNote
+	}
+	return saved, err
 }
 
 // park records an approval the owner must decide and returns needs_approval.

@@ -32,6 +32,10 @@ const (
 	selStop        = `button[aria-label*="Stop" i]`
 	selAgentBubble = `div[class*="hatch-agent-bubble-bg"]`
 	selResultImage = `[data-testid="hatch-chat-attachment-presentation-image"] img`
+	// The chat shows a small preview inside a button; the button opens a
+	// viewer, which loads the original.
+	selViewer      = `[data-hatch-media-lightbox="true"]`
+	selCloseViewer = `button[aria-label="Close"]`
 	selResultVideo = `[data-testid="hatch-chat-attachment-presentation-video"] video` // other <video>s on the page are decoration
 	selResultAudio = `[data-testid="hatch-chat-attachment-presentation-audio"]`       // a player card; no <audio> until Play
 	// The chat's title is the first line of the chat switcher; muse shows
@@ -458,9 +462,9 @@ var audioSrcJS = fmt.Sprintf(`async n => {
   return '';
 }`, q(selResultAudio), q(selPlay))
 
-// Download fetches a result image, video or audio clip from inside the page.
-// Images and videos have blob: URLs; an audio clip ("audio:<n>") is played
-// to get one.
+// Download fetches a result video or audio clip from inside the page (see
+// DownloadImage for images). Videos have blob: URLs; an audio clip
+// ("audio:<n>") is played to get one.
 func Download(ctx context.Context, src string) ([]byte, error) {
 	srcJS := q(src)
 	if rest, ok := strings.CutPrefix(src, "audio:"); ok {
@@ -477,9 +481,64 @@ func Download(ctx context.Context, src string) ([]byte, error) {
 })()`, srcJS, toBase64JS)
 	b64, err := chromedp.Run(ctx, chromedp.Evaluate[string](js, chromedp.EvalAwaitPromise))
 	if err != nil {
-		return nil, fmt.Errorf("downloading image: %w", err)
+		return nil, fmt.Errorf("downloading the clip: %w", err)
 	}
 	return base64.StdEncoding.DecodeString(b64)
+}
+
+// fullImageJS opens the result image whose preview is at src and returns the
+// original as base64 (full: true). When the original does not load within
+// waitMs it returns the preview (full: false). An image that is not a button
+// has no viewer: the chat already shows the original.
+var fullImageJS = fmt.Sprintf(`async (src, waitMs) => {
+  const read = %[1]s;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const srcOf = i => i.currentSrc || i.src || '';
+  const preview = [...document.querySelectorAll(%[2]s)].find(i => srcOf(i) === src);
+  const open = preview && preview.closest('button');
+  if (!open) return { data: await read(src), full: true };
+  // The viewer also holds the preview, a blurred copy of it and a strip of
+  // small copies. The original is the image that is new to the page and shown
+  // no smaller than the preview was.
+  const known = new Set([...document.images].map(srcOf));
+  const minWidth = preview.getBoundingClientRect().width;
+  const original = () => [...document.querySelectorAll(%[3]s + ' img')].find(i =>
+    srcOf(i).startsWith('blob:') && !known.has(srcOf(i)) && i.complete && i.naturalWidth > 0
+      && i.getBoundingClientRect().width >= minWidth);
+  open.click();
+  try {
+    for (const end = Date.now() + waitMs; Date.now() < end; await sleep(100)) {
+      const i = original();
+      if (i) return { data: await read(srcOf(i)), full: true };
+    }
+    return { data: await read(src), full: false };
+  } finally {
+    // The viewer covers the chat and has a text box of its own.
+    for (let t = 0; t < 30; t++) {
+      const viewer = document.querySelector(%[3]s);
+      if (!viewer) break;
+      const close = viewer.querySelector(%[4]s);
+      if (close && t %% 10 === 0) close.click();
+      await sleep(100);
+    }
+  }
+}`, toBase64JS, q(selResultImage), q(selViewer), q(selCloseViewer))
+
+// DownloadImage fetches the original of the result image that the chat shows
+// at src. full is false when muse did not load the original within wait and
+// the data is only the chat's small preview.
+func DownloadImage(ctx context.Context, src string, wait time.Duration) (data []byte, full bool, err error) {
+	type result struct {
+		Data string `json:"data"`
+		Full bool   `json:"full"`
+	}
+	js := fmt.Sprintf(`(%s)(%s, %d)`, fullImageJS, q(src), wait.Milliseconds())
+	r, err := chromedp.Run(ctx, chromedp.Evaluate[result](js, chromedp.EvalAwaitPromise))
+	if err != nil {
+		return nil, false, fmt.Errorf("downloading image: %w", err)
+	}
+	data, err = base64.StdEncoding.DecodeString(r.Data)
+	return data, r.Full, err
 }
 
 // Decide clicks Approve or Deny on the approval card.

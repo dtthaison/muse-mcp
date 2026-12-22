@@ -30,7 +30,7 @@ func fastTiming() Timing {
 		ImageTimeout: 3 * time.Second, ImageMax: 6 * time.Second, ImageSettle: 300 * time.Millisecond,
 		TextOnlyGrace: 500 * time.Millisecond, ChatTimeout: 3 * time.Second, ChatMax: 6 * time.Second,
 		ChatStable: 300 * time.Millisecond, ChatStuck: 5 * time.Second, ApprovalTimeout: 5 * time.Second,
-		Unresponsive: time.Second, TitleWait: time.Second}
+		Unresponsive: time.Second, TitleWait: time.Second, FullImage: 2 * time.Second}
 }
 
 type fixture struct {
@@ -88,7 +88,7 @@ func TestGenerateImageSavesFile(t *testing.T) {
 		t.Fatalf("result %+v", res)
 	}
 	im := res.Images[0]
-	if im.Path != filepath.Join(f.out, "fox.png") || im.Width != 64 || im.Height != 48 {
+	if im.Path != filepath.Join(f.out, "fox.png") || im.Width != 64 || im.Height != 48 || im.Note != "" {
 		t.Fatalf("image %+v", im)
 	}
 	if !f.chats.Known(res.ChatID) || res.ChatURL != musepage.ThreadURL(f.srv.URL, res.ChatID) {
@@ -96,6 +96,17 @@ func TestGenerateImageSavesFile(t *testing.T) {
 	}
 	if !strings.Contains(res.Reply, "Here is your image.") {
 		t.Fatalf("reply %q", res.Reply)
+	}
+}
+
+func TestGenerateImageSaysWhenOnlyThePreviewWasSaved(t *testing.T) {
+	f := newFixture(t, fastTiming())
+	res, err := f.svc.GenerateImage(context.Background(), ImageRequest{Text: "[fake:image-stuck] fox", OutputPath: filepath.Join(f.out, "fox.png")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 1 || res.Images[0].Width != 32 || res.Images[0].Note != previewNote {
+		t.Fatalf("images %+v", res.Images)
 	}
 }
 

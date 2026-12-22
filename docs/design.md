@@ -79,6 +79,10 @@ Video and text-to-speech were added later as experimental tools (§3a).
     with a `blob:` src. They are **not** inside the agent bubble (the first
     spike assumed they were and missed the result). Download by running `fetch(blobUrl)` in the page and returning
     base64. Results were `image/webp`, 1920×1280, about 400 KB.
+    **Changed by 2026-12-22:** the chat now shows only a small preview (498 px
+    wide for a square image) inside a button. The button opens a viewer
+    (`[data-hatch-media-lightbox="true"]`) that shows the preview first and the
+    original (1600×1600) about a second later, under a new `blob:` URL (§4.8).
   - Approval card: `[data-testid="hatch-inline-approval-card"]`. Deny is a
     button matching `/^(deny|decline|reject|don.t allow)$/i`. **The Approve
     button's label is unverified**: no approval came up in the spike.
@@ -425,6 +429,11 @@ single Go file) so it can be tuned from live testing.
 
 ### 4.8 Saving images
 
+- The chat only holds a preview of each image, so muse-mcp opens the image in
+  muse's viewer, saves the original from there and closes the viewer. If the
+  original hasn't loaded after 30 seconds, it saves the preview and says so in
+  the image's `note`, because the image has already used quota. An image that
+  isn't a button (muse's older layout) is saved straight from the chat.
 - `output_path` is required. The extension picks the format: `.webp` is written
   as-is; `.png` and `.jpg`/`.jpeg` are converted. Missing directories are
   created. An existing file is never overwritten: add `-1`, `-2`, and so on, and
