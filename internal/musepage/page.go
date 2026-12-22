@@ -671,21 +671,14 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 	rowGone := fmt.Sprintf(`location.pathname.includes(%s) && !!document.querySelector(%s)?.getClientRects().length
   && !document.querySelector(%s) && !document.querySelector('[role=alertdialog],[role=dialog]')`,
 		q(id), q(selSidePanel), q(selCurrentRow))
-	start, confirmed := time.Now(), false
-	for time.Since(start) < 15*time.Second {
+	done := `(` + left + `) || (` + rowGone + `)`
+	confirmed := false
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		// Neither sign means anything before the delete was confirmed.
 		if !confirmed {
 			confirmed, _ = chromedp.Run(ctx, chromedp.Evaluate[bool](confirm))
-		}
-		done := left
-		if confirmed {
-			done = `(` + left + `) || (` + rowGone + `)`
-		}
-		// Without a confirmation only the move to the home page counts, and
-		// not before a dialog would have shown.
-		if confirmed || time.Since(start) > 3*time.Second {
-			if ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](done)); err == nil && ok {
-				return nil
-			}
+		} else if ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](done)); err == nil && ok {
+			return nil
 		}
 		if err := sleep(ctx, 200*time.Millisecond); err != nil {
 			return err

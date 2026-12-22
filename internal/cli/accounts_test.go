@@ -279,6 +279,18 @@ func TestAccountsRemoveBuiltInDefault(t *testing.T) {
 	}
 }
 
+func TestRemovingTheDefaultDoesNotBringBackTheHiddenOne(t *testing.T) {
+	h := newHarness(t)
+	h.accounts.Save(accounts.File{Default: "sg1", NoBuiltIn: true, Accounts: map[string]accounts.Account{
+		"sg1": {Browser: "local"}, "y": {Browser: "local"}}})
+	if code := h.run("", true, "accounts", "remove", "sg1"); code != 1 || !strings.Contains(h.errOut.String(), "pick another first") {
+		t.Fatalf("code=%d %q", code, h.errOut.String())
+	}
+	if got := h.file(t); got.Default != "sg1" || !reflect.DeepEqual(got.Names(), []string{"sg1", "y"}) {
+		t.Fatalf("file %+v", got)
+	}
+}
+
 func TestLoginBringsBackARemovedDefault(t *testing.T) {
 	h := newHarness(t)
 	h.accounts.Save(accounts.File{Default: "sg1", NoBuiltIn: true, Accounts: map[string]accounts.Account{"sg1": {Browser: "local"}}})

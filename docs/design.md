@@ -167,16 +167,16 @@ Video and text-to-speech were added later as experimental tools (§3a).
   rather than click. The rows move whenever another chat gets a message, so
   muse-mcp never clicks them by position: it acts on the open chat's own row
   and on the menu that row's button opened (`aria-controls`). A message's "More
-  options" menu also has a Delete, for that message only. What muse does
-  after Delete (a confirmation dialog or not, where it goes) wasn't watched,
-  so muse-mcp clicks a confirm button if a dialog shows one and counts the
-  chat as deleted once muse leaves it or the open panel stops listing it.
-  Checked live with `muse-mcp chats delete` on 2026-10-29: the chat was
-  deleted, and opening it afterwards shows "Something went wrong".
-  Watched on 2026-12-22: a dialog with Cancel and Delete, then the row goes
-  after about half a second and muse moves to `/` after about two. In a wide
-  window the side chats are now always open and there is no chat switcher, so
-  the open chat's row stands in for it, for its title too. muse-mcp deletes only chats in chats.json, and only when asked.
+  options" menu also has a Delete, for that message only. After Delete
+  (watched on 2026-12-22) a dialog asks "Delete side chat?" with Cancel and
+  Delete; then the row goes after about half a second and muse moves to `/`
+  after about two. muse-mcp answers only that dialog, and counts the chat as
+  deleted only after it confirmed and then saw one of those two signs. No
+  such dialog within 15 seconds is an error. Opening a deleted chat shows
+  "Something went wrong". In a wide window the side chats are now always open
+  and there is no chat switcher, so the open chat's row stands in for it, for
+  its title too. muse-mcp deletes only chats in chats.json, and only when
+  asked.
 - A chat muse can't open (for example one deleted in muse) shows "Something went wrong" with "Try again" and
   `chat-empty-loading`, and no chat switcher. The composer is ready seconds
   before a chat's messages and switcher are, so the delete waits for the
@@ -280,7 +280,9 @@ other account uses `<root>/accounts/<name>/{chrome-profile,chats.json,lock}`.
 `accounts default N` sets the default, `accounts remove N` removes the entry
 only (never muse, the browser or the account's state directory). Removing
 `default` also hides the implicit one (`no_builtin_default`) and needs another
-default account; `login --account default --browser local` brings it back. `login
+default account; `login --account default --browser local` brings it back.
+While it is hidden, the default account can only be removed once another one is
+picked, or when it is the last. `login
 --account N --browser SPEC|--browser-cmd "…"` validates the spec, checks that
 the provider is installed, saves the account and then logs in.
 

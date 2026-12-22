@@ -987,6 +987,10 @@ func (r *runner) accounts(args []string) int {
 			// It is built in, so without its entry it has to be hidden too.
 			f.NoBuiltIn = true
 		}
+		if f.Default == name && f.NoBuiltIn && len(f.Accounts) > 1 {
+			// Falling back would bring the removed "default" back.
+			return r.fail(fmt.Errorf("account %q is the one used when none is named; pick another first with: muse-mcp accounts default NAME", name))
+		}
 		delete(f.Accounts, name)
 		wasDefault := f.Default == name
 		if wasDefault {

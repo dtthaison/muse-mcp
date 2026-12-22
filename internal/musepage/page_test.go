@@ -660,15 +660,20 @@ func TestChatTitleInWideLayout(t *testing.T) {
 	until(t, ctx, "the chat title", func(s State) bool { return s.Title == "Fake voice clip" })
 }
 
+// muse has always asked before it deletes. If it stops asking, that is an
+// error to look at, not a delete to report.
 func TestDeleteOpenChatWithoutConfirmation(t *testing.T) {
 	ctx, srv := openChat(t)
 	srv.SetDeleteConfirm(false)
-	id := startChat(t, ctx)
-	if err := DeleteOpenChat(ctx, id); err != nil {
+	if _, err := Open(ctx, NewChatURL(srv.URL), 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	id := startChat(t, ctx)
+	if err := DeleteOpenChat(ctx, id); err == nil || !strings.Contains(err.Error(), "did not ask to confirm") {
+		t.Fatalf("err = %v", err)
+	}
 	if got := srv.Deleted(); len(got) != 1 || got[0] != id {
-		t.Fatalf("deleted %v, want [%s]", got, id)
+		t.Fatalf("the page still asked: deleted %v, want [%s]", got, id)
 	}
 }
 
