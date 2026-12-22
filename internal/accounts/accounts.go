@@ -51,8 +51,17 @@ func FromSpec(spec browser.Spec) Account {
 
 // File is the content of accounts.json.
 type File struct {
-	Default  string             `json:"default,omitempty"`
-	Accounts map[string]Account `json:"accounts"`
+	Default string `json:"default,omitempty"`
+	// NoBuiltIn hides the implicit "default" account (the local Chrome) while
+	// another account is the default.
+	NoBuiltIn bool               `json:"no_builtin_default,omitempty"`
+	Accounts  map[string]Account `json:"accounts"`
+}
+
+// builtIn says whether "default" exists without an entry. There is always an
+// account to fall back on: hiding it only counts while Default names another.
+func (f File) builtIn() bool {
+	return !f.NoBuiltIn || f.Default == "" || f.Default == config.DefaultAccount
 }
 
 // DefaultName is the account used when none is named.
@@ -64,24 +73,25 @@ func (f File) DefaultName() string {
 }
 
 // Get returns the named account. "default" exists without an entry (the
-// local Chrome) until accounts.json defines it.
+// local Chrome) until accounts.json defines or hides it.
 func (f File) Get(name string) (Account, bool) {
 	if a, ok := f.Accounts[name]; ok {
 		return a, true
 	}
-	if name == config.DefaultAccount {
+	if name == config.DefaultAccount && f.builtIn() {
 		return Account{Browser: "local"}, true
 	}
 	return Account{}, false
 }
 
-// Names lists the known accounts, sorted, including the implicit "default".
+// Names lists the known accounts, sorted, including the implicit "default"
+// unless it is hidden.
 func (f File) Names() []string {
 	var names []string
 	for n := range f.Accounts {
 		names = append(names, n)
 	}
-	if _, ok := f.Accounts[config.DefaultAccount]; !ok {
+	if _, ok := f.Accounts[config.DefaultAccount]; !ok && f.builtIn() {
 		names = append(names, config.DefaultAccount)
 	}
 	sort.Strings(names)

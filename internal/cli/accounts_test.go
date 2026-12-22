@@ -247,11 +247,46 @@ func TestAccountsRemove(t *testing.T) {
 	if code := h.run("", true, "accounts", "remove", "sg1"); code != 1 || !strings.Contains(h.errOut.String(), "unknown muse account") {
 		t.Fatalf("code=%d %q", code, h.errOut.String())
 	}
-	if code := h.run("", true, "accounts", "remove", "default"); code != 1 || !strings.Contains(h.errOut.String(), "built-in") {
+	if code := h.run("", true, "accounts", "remove", "default"); code != 1 || !strings.Contains(h.errOut.String(), "pick another first") {
 		t.Fatalf("code=%d %q", code, h.errOut.String())
 	}
 	if len(h.started) != 0 || h.svc.closed {
 		t.Fatal("remove touched muse")
+	}
+}
+
+func TestAccountsRemoveBuiltInDefault(t *testing.T) {
+	for _, own := range []bool{false, true} { // with and without an entry of its own
+		h := newHarness(t)
+		f := accounts.File{Default: "sg1", Accounts: map[string]accounts.Account{"sg1": {Browser: "local"}}}
+		if own {
+			f.Accounts["default"] = accounts.Account{Browser: "cdp:http://127.0.0.1:9222"}
+		}
+		h.accounts.Save(f)
+		if code := h.run("", true, "accounts", "remove", "default"); code != 0 {
+			t.Fatalf("code=%d %q", code, h.errOut.String())
+		}
+		if got := h.file(t).Names(); !reflect.DeepEqual(got, []string{"sg1"}) {
+			t.Fatalf("accounts %v", got)
+		}
+		if code := h.run("", true, "status", "--account", "default"); code != 1 || !strings.Contains(h.errOut.String(), `unknown muse account "default"`) {
+			t.Fatalf("code=%d %q", code, h.errOut.String())
+		}
+		// Removing the last account brings the built-in one back.
+		if code := h.run("", true, "accounts", "remove", "sg1"); code != 0 || !reflect.DeepEqual(h.file(t).Names(), []string{"default"}) || h.file(t).NoBuiltIn {
+			t.Fatalf("code=%d file=%+v", code, h.file(t))
+		}
+	}
+}
+
+func TestLoginBringsBackARemovedDefault(t *testing.T) {
+	h := newHarness(t)
+	h.accounts.Save(accounts.File{Default: "sg1", NoBuiltIn: true, Accounts: map[string]accounts.Account{"sg1": {Browser: "local"}}})
+	if code := h.run("", true, "login", "--account", "default", "--browser", "local"); code != 0 {
+		t.Fatalf("code=%d %q", code, h.errOut.String())
+	}
+	if got := h.file(t).Names(); !reflect.DeepEqual(got, []string{"default", "sg1"}) {
+		t.Fatalf("accounts %v", got)
 	}
 }
 

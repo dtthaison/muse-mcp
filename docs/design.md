@@ -278,7 +278,9 @@ account: `default` keeps `<root>/chrome-profile`, `chats.json` and `lock`; any
 other account uses `<root>/accounts/<name>/{chrome-profile,chats.json,lock}`.
 `library/`, `voices.csv` and the log stay shared. `muse-mcp accounts` lists,
 `accounts default N` sets the default, `accounts remove N` removes the entry
-only (never muse, the browser or the account's state directory). `login
+only (never muse, the browser or the account's state directory). Removing
+`default` also hides the implicit one (`no_builtin_default`) and needs another
+default account; `login --account default --browser local` brings it back. `login
 --account N --browser SPEC|--browser-cmd "…"` validates the spec, checks that
 the provider is installed, saves the account and then logs in.
 
