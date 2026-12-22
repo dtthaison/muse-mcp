@@ -498,9 +498,9 @@ var fullImageJS = fmt.Sprintf(`async (src, waitMs) => {
   const viewer = () => document.querySelector(%[3]s);
   // Closing takes about a second; a second click too early could undo it.
   const closeViewer = async () => {
-    for (let t = 0; viewer() && t < 5000; t += 100) {
+    for (let t = 0, next = 0; viewer() && t < 5000; t += 100) {
       const close = viewer().querySelector(%[4]s);
-      if (close && t %% 2000 === 0) close.click();
+      if (close && t >= next) { close.click(); next = t + 2000; }
       await sleep(100);
     }
   };
@@ -512,11 +512,11 @@ var fullImageJS = fmt.Sprintf(`async (src, waitMs) => {
   const open = preview.closest('button');
   if (!open) return { data: await read(src), full: true, viewerOpen: false };
 
-  const end = Date.now() + waitMs;
   const width = i => i.getBoundingClientRect().width;
   const drawn = i => i.complete && i.naturalWidth > 0 && width(i) > 0;
-  while (!(drawn(preview) && !open.disabled) && Date.now() < end) await sleep(100);
-  if (!drawn(preview)) return previewOnly();
+  const usable = () => drawn(preview) && !open.disabled;
+  for (let t = 0; !usable() && t < waitMs; t += 100) await sleep(100);
+  if (!usable()) return previewOnly();
   // The viewer also holds the preview, a blurred copy of it and a strip of
   // small copies. The original is the image that is new to the page and no
   // smaller, in pixels or on screen, than the preview.
@@ -525,6 +525,9 @@ var fullImageJS = fmt.Sprintf(`async (src, waitMs) => {
   const original = () => [...document.querySelectorAll(%[3]s + ' img')].find(i =>
     srcOf(i).startsWith('blob:') && !known.has(srcOf(i)) && drawn(i) && width(i) >= minShown && i.naturalWidth >= minPixels);
   open.click();
+  // The original gets its own full wait, so the viewer has time to appear and
+  // can't open after this has returned.
+  const end = Date.now() + waitMs;
   let data = null;
   while (data === null && Date.now() < end) {
     const i = original();
