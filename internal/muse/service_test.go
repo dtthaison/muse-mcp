@@ -110,6 +110,24 @@ func TestGenerateImageSaysWhenOnlyThePreviewWasSaved(t *testing.T) {
 	}
 }
 
+func TestChatGoesOnAfterAViewerThatWouldNotClose(t *testing.T) {
+	f := newFixture(t, fastTiming())
+	res, err := f.svc.Chat(context.Background(), ChatRequest{Message: "[fake:images-unclosable]", SaveImagesTo: f.out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Images) != 2 || res.Images[0].Width != 64 || res.Images[1].Note != previewNote {
+		t.Fatalf("images %+v", res.Images)
+	}
+	next, err := f.svc.Chat(context.Background(), ChatRequest{ChatID: res.ChatID, Message: "[fake:chat]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Status != "done" || next.Reply == "" {
+		t.Fatalf("next %+v", next)
+	}
+}
+
 func TestChatAttachmentsOrder(t *testing.T) {
 	f := newFixture(t, fastTiming())
 	dir := t.TempDir()

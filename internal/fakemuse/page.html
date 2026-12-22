@@ -21,7 +21,7 @@
   [fake:approval-oddlabel] [fake:approval-review] [fake:approval-sticky] [fake:send-trap] [fake:chat]
   [fake:slow] [fake:echo-attachments] [fake:video] [fake:textonly-video]
   [fake:decor-video] [fake:voice] [fake:voices] [fake:images]
-  [fake:image-plain] [fake:image-stuck]
+  [fake:image-plain] [fake:image-stuck] [fake:images-unclosable]
   The chat switcher opens a side-chats panel like muse's: the open chat's
   row has aria-current="page", and its "More thread actions" button only
   shows on hover. Its Delete asks for confirmation unless the server says not.
@@ -169,7 +169,8 @@ const loadedImg = blob => new Promise(resolve => {
 // image posts a w x h result. Like muse.ai, the chat only shows a preview of
 // half that size inside a button; the button opens a viewer that loads the
 // original a moment later. layout 'plain' is muse's older chat, which showed
-// the original itself; 'stuck' is a viewer whose original never loads.
+// the original itself; 'stuck' is a viewer whose original never loads, and
+// 'unclosable' one that ignores its Close button.
 async function image({ w = 64, h = 48, layout = '' } = {}) {
   // Result images sit next to the agent bubble, not inside it (as on muse.ai).
   const wrap = document.createElement('div');
@@ -182,32 +183,37 @@ async function image({ w = 64, h = 48, layout = '' } = {}) {
   const open = document.createElement('button');
   open.setAttribute('aria-label', 'Open generated image');
   open.appendChild(await loadedImg(await drawing(w / 2, h / 2)));
-  open.addEventListener('click', () => viewer(open.querySelector('img').src, w, h, layout === 'stuck'));
+  open.addEventListener('click', () => viewer(open.querySelector('img').src, w, h, layout));
   wrap.appendChild(open);
   log.appendChild(wrap);
 }
 
 // viewer is muse's full-screen image viewer: a strip with a small copy of
 // every image in the chat, the preview until the original has loaded, and a
-// text box of its own. It takes a moment to close.
-async function viewer(previewSrc, w, h, stuck) {
+// text box of its own (here ahead of the chat's, so a viewer left open breaks
+// the next message). It takes a moment to close.
+async function viewer(previewSrc, w, h, layout) {
   const box = document.createElement('div');
   box.setAttribute('role', 'dialog');
   box.setAttribute('data-hatch-media-lightbox', 'true');
   box.style.cssText = 'position:fixed;inset:0;background:#444';
   box.innerHTML = '<button aria-label="Close">x</button><div class="strip"></div><div class="stage"></div>' +
     '<textarea placeholder="Describe your changes…"></textarea>';
-  box.querySelector('button').addEventListener('click', async () => { await sleep(200); box.remove(); });
+  box.querySelector('button').addEventListener('click', async () => {
+    if (layout === 'unclosable') return;
+    await sleep(900);
+    box.remove();
+  });
   const stage = document.createElement('img');
   stage.src = previewSrc;
   stage.style.width = '300px';
   box.querySelector('.stage').appendChild(stage);
-  document.body.appendChild(box);
+  document.body.prepend(box);
   // The strip's copies are new to the page too, and are there first.
   const small = await loadedImg(await drawing(10, 10));
   small.style.width = '10px';
   box.querySelector('.strip').appendChild(small);
-  if (stuck) return;
+  if (layout === 'stuck') return;
   await sleep(300);
   const full = await loadedImg(await drawing(w, h));
   full.style.width = '300px';
@@ -331,6 +337,11 @@ async function respond(text, names) {
     case 'image-stuck':
       bubble('Here is your image.');
       await image({ layout: 'stuck' });
+      break;
+    case 'images-unclosable':
+      bubble('Here are your images.');
+      await image({ layout: 'unclosable' });
+      await image({ w: 80, h: 60 });
       break;
     case 'textonly':
     case 'textonly-then-image':

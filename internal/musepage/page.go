@@ -486,59 +486,82 @@ func Download(ctx context.Context, src string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(b64)
 }
 
-// fullImageJS opens the result image whose preview is at src and returns the
-// original as base64 (full: true). When the original does not load within
-// waitMs it returns the preview (full: false). An image that is not a button
-// has no viewer: the chat already shows the original.
+// fullImageJS opens the result image whose preview is at src, reads the
+// original as base64 (full: true) and closes the viewer again. When the
+// original can't be had within waitMs it returns the preview (full: false).
+// An image that is not a button has no viewer: the chat already shows the
+// original.
 var fullImageJS = fmt.Sprintf(`async (src, waitMs) => {
   const read = %[1]s;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const srcOf = i => i.currentSrc || i.src || '';
-  const preview = [...document.querySelectorAll(%[2]s)].find(i => srcOf(i) === src);
-  const open = preview && preview.closest('button');
-  if (!open) return { data: await read(src), full: true };
-  // The viewer also holds the preview, a blurred copy of it and a strip of
-  // small copies. The original is the image that is new to the page and shown
-  // no smaller than the preview was.
-  const known = new Set([...document.images].map(srcOf));
-  const minWidth = preview.getBoundingClientRect().width;
-  const original = () => [...document.querySelectorAll(%[3]s + ' img')].find(i =>
-    srcOf(i).startsWith('blob:') && !known.has(srcOf(i)) && i.complete && i.naturalWidth > 0
-      && i.getBoundingClientRect().width >= minWidth);
-  open.click();
-  try {
-    for (const end = Date.now() + waitMs; Date.now() < end; await sleep(100)) {
-      const i = original();
-      if (i) return { data: await read(srcOf(i)), full: true };
-    }
-    return { data: await read(src), full: false };
-  } finally {
-    // The viewer covers the chat and has a text box of its own.
-    for (let t = 0; t < 30; t++) {
-      const viewer = document.querySelector(%[3]s);
-      if (!viewer) break;
-      const close = viewer.querySelector(%[4]s);
-      if (close && t %% 10 === 0) close.click();
+  const viewer = () => document.querySelector(%[3]s);
+  // Closing takes about a second; a second click too early could undo it.
+  const closeViewer = async () => {
+    for (let t = 0; viewer() && t < 5000; t += 100) {
+      const close = viewer().querySelector(%[4]s);
+      if (close && t %% 2000 === 0) close.click();
       await sleep(100);
     }
+  };
+  const previewOnly = async () => ({ data: await read(src), full: false, viewerOpen: !!viewer() });
+
+  await closeViewer(); // one left open would hide this image and offer another one's original
+  const preview = [...document.querySelectorAll(%[2]s)].find(i => srcOf(i) === src);
+  if (viewer() || !preview) return previewOnly();
+  const open = preview.closest('button');
+  if (!open) return { data: await read(src), full: true, viewerOpen: false };
+
+  const end = Date.now() + waitMs;
+  const width = i => i.getBoundingClientRect().width;
+  const drawn = i => i.complete && i.naturalWidth > 0 && width(i) > 0;
+  while (!(drawn(preview) && !open.disabled) && Date.now() < end) await sleep(100);
+  if (!drawn(preview)) return previewOnly();
+  // The viewer also holds the preview, a blurred copy of it and a strip of
+  // small copies. The original is the image that is new to the page and no
+  // smaller, in pixels or on screen, than the preview.
+  const known = new Set([...document.images].map(srcOf));
+  const minShown = width(preview), minPixels = preview.naturalWidth;
+  const original = () => [...document.querySelectorAll(%[3]s + ' img')].find(i =>
+    srcOf(i).startsWith('blob:') && !known.has(srcOf(i)) && drawn(i) && width(i) >= minShown && i.naturalWidth >= minPixels);
+  open.click();
+  let data = null;
+  while (data === null && Date.now() < end) {
+    const i = original();
+    // muse may swap the image while it is read; then look again.
+    if (i) data = await read(srcOf(i)).catch(() => null);
+    if (data === null) await sleep(100);
   }
+  await closeViewer();
+  return data === null ? previewOnly() : { data, full: true, viewerOpen: !!viewer() };
 }`, toBase64JS, q(selResultImage), q(selViewer), q(selCloseViewer))
 
+// ImageFile is a downloaded result image.
+type ImageFile struct {
+	Data []byte
+	// Full is false when muse did not load the original in time and Data is
+	// only the chat's small preview.
+	Full bool
+	// ViewerOpen means muse's viewer would not close. It covers the chat and
+	// has a text box of its own, so the page must not be used again.
+	ViewerOpen bool
+}
+
 // DownloadImage fetches the original of the result image that the chat shows
-// at src. full is false when muse did not load the original within wait and
-// the data is only the chat's small preview.
-func DownloadImage(ctx context.Context, src string, wait time.Duration) (data []byte, full bool, err error) {
+// at src, waiting up to wait for muse to load it.
+func DownloadImage(ctx context.Context, src string, wait time.Duration) (ImageFile, error) {
 	type result struct {
-		Data string `json:"data"`
-		Full bool   `json:"full"`
+		Data       string `json:"data"`
+		Full       bool   `json:"full"`
+		ViewerOpen bool   `json:"viewerOpen"`
 	}
 	js := fmt.Sprintf(`(%s)(%s, %d)`, fullImageJS, q(src), wait.Milliseconds())
 	r, err := chromedp.Run(ctx, chromedp.Evaluate[result](js, chromedp.EvalAwaitPromise))
 	if err != nil {
-		return nil, false, fmt.Errorf("downloading image: %w", err)
+		return ImageFile{}, fmt.Errorf("downloading image: %w", err)
 	}
-	data, err = base64.StdEncoding.DecodeString(r.Data)
-	return data, r.Full, err
+	data, err := base64.StdEncoding.DecodeString(r.Data)
+	return ImageFile{Data: data, Full: r.Full, ViewerOpen: r.ViewerOpen}, err
 }
 
 // Decide clicks Approve or Deny on the approval card.

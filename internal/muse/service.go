@@ -121,6 +121,8 @@ type tab struct {
 	gen      uint64 // browser generation it was opened in
 	lastUsed time.Time
 	failing  failing
+	// muse's image viewer would not close; the page can't be used again.
+	viewerOpen bool
 }
 
 // errTabGone: chromedp does not notice a tab closed by hand, so a tab whose
@@ -524,11 +526,13 @@ func (s *Service) runImage(ctx context.Context, id string, t *tab, r *ImageReque
 						return output.SaveAudioInDir(data, r.OutputPath, output.ChatFileName(id, res.Title, "speech"))
 					}, &res.Audio
 				}
-				fetch := s.downloadImage
+				var saved output.Saved
+				var err error
 				if r.Media == MediaVideo || r.Media == MediaVoice {
-					fetch = s.download
+					saved, err = s.download(op, im, save)
+				} else {
+					saved, err = s.downloadImage(op, t, im, save)
 				}
-				saved, err := fetch(op, im, save)
 				if err != nil {
 					return Result{}, err
 				}
@@ -579,13 +583,19 @@ func (s *Service) runChat(ctx context.Context, id string, t *tab, r *ChatRequest
 			}
 			if r.SaveImagesTo != "" {
 				for _, im := range w.NewImages(*snap) {
-					saved, err := s.downloadImage(op, im, func(data []byte) (output.Saved, error) {
+					saved, err := s.downloadImage(op, t, im, func(data []byte) (output.Saved, error) {
 						return output.SaveInDir(data, r.SaveImagesTo, "muse-reply")
 					})
 					if err != nil {
+						// The page may still be busy with the viewer.
+						s.dropTab(id)
 						return Result{}, err
 					}
 					res.Images = append(res.Images, saved)
+				}
+				if t.viewerOpen {
+					// The next message opens the chat in a fresh tab.
+					defer s.dropTab(id)
 				}
 				for _, v := range w.NewVideos(*snap) {
 					saved, err := s.download(op, v, func(data []byte) (output.Saved, error) {
@@ -658,16 +668,17 @@ func (s *Service) download(op context.Context, im musepage.Image, save func([]by
 // previewNote marks a saved image that is not the original.
 const previewNote = "muse did not load the full-size image, so this is only the small preview from the chat; open the chat in muse to get the original"
 
-// downloadImage saves the original of a result image, or its preview with a
-// note when muse does not load the original in time: the image has already
+// downloadImage saves the original of a result image in t, or its preview with
+// a note when muse does not load the original in time: the image has already
 // used quota.
-func (s *Service) downloadImage(op context.Context, im musepage.Image, save func([]byte) (output.Saved, error)) (output.Saved, error) {
-	data, full, err := musepage.DownloadImage(op, im.Src, s.o.Timing.FullImage)
+func (s *Service) downloadImage(op context.Context, t *tab, im musepage.Image, save func([]byte) (output.Saved, error)) (output.Saved, error) {
+	f, err := musepage.DownloadImage(op, im.Src, s.o.Timing.FullImage)
 	if err != nil {
 		return output.Saved{}, err
 	}
-	saved, err := save(data)
-	if err == nil && !full {
+	t.viewerOpen = f.ViewerOpen
+	saved, err := save(f.Data)
+	if err == nil && !f.Full {
 		s.o.Log.Warn("saved only the preview of an image", "width", saved.Width, "height", saved.Height)
 		saved.Note = previewNote
 	}

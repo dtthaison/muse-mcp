@@ -133,20 +133,48 @@ func TestSendImageFlow(t *testing.T) {
 // checkImage downloads im and checks its size, and that no viewer is left open.
 func checkImage(t *testing.T, ctx context.Context, im Image, wait time.Duration, wantFull bool, w, h int) {
 	t.Helper()
-	data, full, err := DownloadImage(ctx, im.Src, wait)
+	f, err := DownloadImage(ctx, im.Src, wait)
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b := img.Bounds(); full != wantFull || b.Dx() != w || b.Dy() != h {
-		t.Fatalf("full %v, size %v; want %v, %dx%d", full, b, wantFull, w, h)
-	}
+	checkFile(t, f, wantFull, w, h)
 	open, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!document.querySelector('[data-hatch-media-lightbox="true"]')`))
-	if err != nil || open {
-		t.Fatalf("viewer still open: %v, %v", open, err)
+	if err != nil || open || f.ViewerOpen {
+		t.Fatalf("viewer still open: %v, reported %v, %v", open, f.ViewerOpen, err)
+	}
+}
+
+func checkFile(t *testing.T, f ImageFile, wantFull bool, w, h int) {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(f.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := img.Bounds(); f.Full != wantFull || b.Dx() != w || b.Dy() != h {
+		t.Fatalf("full %v, size %v; want %v, %dx%d", f.Full, b, wantFull, w, h)
+	}
+}
+
+// While a viewer that won't close shows the first image, the second one must
+// not be mistaken for it.
+func TestDownloadImageWithViewerStuckOpen(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:images-unclosable] two foxes"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "images", func(s State) bool { return len(s.Images) == 2 && !s.Busy })
+	for i, want := range []struct {
+		full bool
+		w, h int
+	}{{true, 64, 48}, {false, 40, 30}} {
+		f, err := DownloadImage(ctx, s.Images[i].Src, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f.ViewerOpen {
+			t.Fatalf("image %d: the open viewer was not reported", i)
+		}
+		checkFile(t, f, want.full, want.w, want.h)
 	}
 }
 
