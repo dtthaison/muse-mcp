@@ -106,6 +106,18 @@ func TestOpenLoggedOut(t *testing.T) {
 	}
 }
 
+// A browser that was logged in before gets a page that offers that account.
+func TestOpenLoggedOutWithRememberedAccount(t *testing.T) {
+	ctx := newTab(t)
+	srv := fakemuse.New()
+	defer srv.Close()
+	srv.SetLoginPage(`<button>Log in</button><h1>Muse, AI that gets it done for you</h1><p>Log into Muse</p>
+<p>Muse</p><p>someone@example.com</p><button>Log in</button><button>Use another account</button>`)
+	if _, err := Open(ctx, NewChatURL(srv.URL), 5*time.Second); !errors.Is(err, ErrLoggedOut) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestSendImageFlow(t *testing.T) {
 	ctx, _ := openChat(t)
 	if err := Send(ctx, "[fake:image] a fox"); err != nil {

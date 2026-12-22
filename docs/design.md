@@ -87,7 +87,9 @@ Video and text-to-speech were added later as experimental tools (§3a).
     button matching `/^(deny|decline|reject|don.t allow)$/i`. **The Approve
     button's label is unverified**: no approval came up in the spike.
   - Logged out: navigating anywhere lands on `https://muse.ai/` with the text
-    "Log in or create an account".
+    "Log in or create an account". A browser that was logged in before gets
+    "Log into Muse" instead, with the old account, "Log in" and "Use another
+    account" (seen 2026-12-22).
 - **Timing:** about 35 to 50 seconds from send to finished image. Chat replies
   stream in over a few seconds.
 - **Consistency works:** attaching the first image and saying "this exact same

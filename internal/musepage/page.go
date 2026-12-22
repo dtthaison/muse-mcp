@@ -62,9 +62,11 @@ const (
 	selSidePanel   = `[data-testid="hatch-side-chats-panel-shell"]`
 	selCurrentRow  = `[data-testid="hatch-thread-row"][aria-current="page"]`
 	selRowMenu     = `button[aria-label="More thread actions"]`
-
-	textLoggedOut = "Log in or create an account"
 )
+
+// loggedOutTexts are the headings of muse's login page: the plain one, and the
+// one that offers the account this browser was logged in to before.
+var loggedOutTexts = []string{"Log in or create an account", "Log into Muse"}
 
 var stallTexts = []string{"Still sending", "Connecting..."}
 
@@ -144,7 +146,7 @@ var snapshotJS = fmt.Sprintf(`(() => {
     ready: document.readyState === 'complete' && !!input
       && (!hyd || hyd.getAttribute('data-hatch-shell-hydration-state') === 'hydrated')
       && !body.includes('Connecting...'),
-    loggedOut: !input && body.includes(%[7]s),
+    loggedOut: !input && %[7]s.some(t => body.includes(t)),
     busy: !!document.querySelector(%[3]s),
     stalled: %[8]s.some(t => body.includes(t)),
     agentTexts: [...document.querySelectorAll(%[4]s)].filter(b => !b.closest(%[11]s)).map(b => (b.innerText || '').trim()),
@@ -161,7 +163,7 @@ var snapshotJS = fmt.Sprintf(`(() => {
     })(),
   };
 })()`, q(selInput), q(selHydration), q(selStop), q(selAgentBubble), q(selResultImage),
-	q(selApprovalCard), q(textLoggedOut), mustJSON(stallTexts), pendingCardJS, q(selResultVideo), q(selAttachment), q(selResultAudio),
+	q(selApprovalCard), mustJSON(loggedOutTexts), mustJSON(stallTexts), pendingCardJS, q(selResultVideo), q(selAttachment), q(selResultAudio),
 	q(selChatTitle), q(titlePlaceholder))
 
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
