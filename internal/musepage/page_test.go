@@ -607,7 +607,7 @@ func TestDeleteLeavesOtherDialogsAlone(t *testing.T) {
 	ctx, srv := openWideChat(t)
 	id := startChat(t, ctx)
 	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
-  for (const [text, label] of [['Send this email?', 'Yes'], ['Delete this message?', 'Delete']]) {
+  for (const [text, label] of [['Send this email?', 'Yes'], ['Delete this chat message?', 'Delete']]) {
     const d = document.createElement('div');
     d.setAttribute('role', 'dialog');
     d.innerHTML = '<p>' + text + '</p><button>' + label + '</button>';

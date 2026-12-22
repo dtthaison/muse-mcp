@@ -658,7 +658,7 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 	confirm := fmt.Sprintf(`(() => {
   if (!location.pathname.includes(%s)) return false;
   const b = [...document.querySelectorAll('[role=alertdialog],[role=dialog]')]
-    .filter(d => /\bdelete\b.*\bchat\b/i.test(d.innerText))
+    .filter(d => /^\s*delete (side )?chat\?/i.test(d.innerText))
     .flatMap(d => [...d.querySelectorAll('button')])
     .find(b => new RegExp(%s, 'i').test(b.innerText.trim()) && !b.disabled && b.getClientRects().length > 0);
   if (!b) return false;
@@ -668,8 +668,9 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 	// muse first drops the chat's row, then leaves the chat for its home page.
 	// A row that is missing because the panel closed proves nothing.
 	left := fmt.Sprintf(`location.pathname === '/' && !!document.querySelector(%s)`, q(selInput))
-	rowGone := fmt.Sprintf(`!!document.querySelector(%s)?.getClientRects().length && !document.querySelector(%s)`,
-		q(selSidePanel), q(selCurrentRow))
+	rowGone := fmt.Sprintf(`location.pathname.includes(%s) && !!document.querySelector(%s)?.getClientRects().length
+  && !document.querySelector(%s) && !document.querySelector('[role=alertdialog],[role=dialog]')`,
+		q(id), q(selSidePanel), q(selCurrentRow))
 	start, confirmed := time.Now(), false
 	for time.Since(start) < 15*time.Second {
 		if !confirmed {
