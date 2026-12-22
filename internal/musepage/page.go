@@ -613,7 +613,7 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if open, _ := ThreadID(st.URL); open != id {
+	if open, ok := ThreadID(st.URL); !ok || open != id {
 		return fmt.Errorf("the tab shows %s, not chat %s; nothing was deleted", st.URL, id)
 	}
 	if err := waitChatLoaded(ctx); err != nil {
@@ -644,7 +644,8 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 		return err
 	}
 	if err := waitTrue(ctx, fmt.Sprintf(`(() => {
-  const menu = document.getElementById(%s?.getAttribute('aria-controls') || '');
+  const b = %s;
+  const menu = b?.getAttribute('aria-expanded') === 'true' && document.getElementById(b.getAttribute('aria-controls') || '');
   const item = menu && [...menu.querySelectorAll('[role=menuitem]')].find(m => m.innerText.trim() === 'Delete');
   if (!item) return false;
   item.click();
@@ -652,31 +653,45 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 })()`, button), "Delete in the chat's menu"); err != nil {
 		return err
 	}
+	// Only the dialog that asks about deleting a chat is answered; any other
+	// one that happens to be open is left alone.
 	confirm := fmt.Sprintf(`(() => {
+  if (!location.pathname.includes(%s)) return false;
   const b = [...document.querySelectorAll('[role=alertdialog],[role=dialog]')]
+    .filter(d => /\bdelete\b.*\bchat\b/i.test(d.innerText))
     .flatMap(d => [...d.querySelectorAll('button')])
-    .find(b => new RegExp(%s, 'i').test(b.innerText.trim()));
+    .find(b => new RegExp(%s, 'i').test(b.innerText.trim()) && !b.disabled && b.getClientRects().length > 0);
   if (!b) return false;
   b.click();
   return true;
-})()`, q(confirmDeleteLabels))
-	// Deleted: muse left the chat, or the open panel no longer lists it. A
-	// panel that closed with the menu proves nothing.
-	gone := fmt.Sprintf(`!location.pathname.includes(%s) || (!!document.querySelector(%s)?.getClientRects().length
-  && !document.querySelector(%s) && !document.querySelector('[role=alertdialog],[role=dialog]'))`,
-		q(id), q(selSidePanel), q(selCurrentRow))
-	confirmed := false
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if done, err := chromedp.Run(ctx, chromedp.Evaluate[bool](gone)); err == nil && done {
-			return nil
-		}
+})()`, q(id), q(confirmDeleteLabels))
+	// muse first drops the chat's row, then leaves the chat for its home page.
+	// A row that is missing because the panel closed proves nothing.
+	left := fmt.Sprintf(`location.pathname === '/' && !!document.querySelector(%s)`, q(selInput))
+	rowGone := fmt.Sprintf(`!!document.querySelector(%s)?.getClientRects().length && !document.querySelector(%s)`,
+		q(selSidePanel), q(selCurrentRow))
+	start, confirmed := time.Now(), false
+	for time.Since(start) < 15*time.Second {
 		if !confirmed {
 			confirmed, _ = chromedp.Run(ctx, chromedp.Evaluate[bool](confirm))
+		}
+		done := left
+		if confirmed {
+			done = `(` + left + `) || (` + rowGone + `)`
+		}
+		// Without a confirmation only the move to the home page counts, and
+		// not before a dialog would have shown.
+		if confirmed || time.Since(start) > 3*time.Second {
+			if ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](done)); err == nil && ok {
+				return nil
+			}
 		}
 		if err := sleep(ctx, 200*time.Millisecond); err != nil {
 			return err
 		}
+	}
+	if !confirmed {
+		return errors.New("muse did not ask to confirm the delete; check the chat in muse.ai")
 	}
 	return errors.New("muse did not delete the chat; check it in muse.ai")
 }
@@ -686,7 +701,8 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 func waitChatLoaded(ctx context.Context) error {
 	js := fmt.Sprintf(`(() => {
   if ([...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Try again')) return 'error';
-  return document.querySelector(%s) && !document.querySelector(%s) ? 'ok' : 'wait';
+  const shown = [...document.querySelectorAll(%s)].some(e => e.getClientRects().length > 0);
+  return shown && !document.querySelector(%s) ? 'ok' : 'wait';
 })()`, q(selChatTitle+", "+selCurrentRow), q(selChatLoading))
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -724,8 +740,8 @@ func centre(ctx context.Context, el string) ([]float64, error) {
 	return pt, nil
 }
 
-// click clicks the middle of el with real mouse events (muse's menus ignore
-// a scripted click).
+// click clicks the middle of el with real mouse events. Only for things that stay
+// in place: rows in the list of chats move.
 func click(ctx context.Context, el string) error {
 	pt, err := centre(ctx, el)
 	if err != nil {

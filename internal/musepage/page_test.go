@@ -601,6 +601,54 @@ func TestDeleteOpenChatInWideLayout(t *testing.T) {
 	}
 }
 
+// Another dialog with a Yes or Delete button is open: only the one about
+// deleting the chat may be answered.
+func TestDeleteLeavesOtherDialogsAlone(t *testing.T) {
+	ctx, srv := openWideChat(t)
+	id := startChat(t, ctx)
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+  for (const [text, label] of [['Send this email?', 'Yes'], ['Delete this message?', 'Delete']]) {
+    const d = document.createElement('div');
+    d.setAttribute('role', 'dialog');
+    d.innerHTML = '<p>' + text + '</p><button>' + label + '</button>';
+    d.querySelector('button').onclick = () => fetch('/__deleted', {method: 'POST', body: 'wrong dialog: ' + text});
+    document.body.prepend(d);
+  }
+  return true;
+})()`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteOpenChat(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.Deleted(); len(got) != 1 || got[0] != id {
+		t.Fatalf("answered %q, want only %s", got, id)
+	}
+}
+
+// Nothing is reported as deleted when muse never gets to ask.
+func TestDeleteWithoutDialogOrDeletionFails(t *testing.T) {
+	ctx, srv := openWideChat(t)
+	id := startChat(t, ctx)
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => { threadMenu = (b, id) => {
+  b.setAttribute('aria-expanded', 'true');
+  b.setAttribute('aria-controls', 'dead');
+  const m = document.createElement('div');
+  m.id = 'dead';
+  m.innerHTML = '<div role="menuitem">Delete</div>';
+  m.firstChild.onclick = () => document.querySelector('[data-testid="hatch-thread-row"][aria-current="page"]').removeAttribute('aria-current');
+  document.body.appendChild(m);
+}; return true; })()`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteOpenChat(ctx, id); err == nil {
+		t.Fatal("reported a chat as deleted that is still there")
+	}
+	if got := srv.Deleted(); len(got) != 0 {
+		t.Fatalf("deleted %v", got)
+	}
+}
+
 func TestChatTitleInWideLayout(t *testing.T) {
 	ctx, _ := openWideChat(t)
 	if s, _ := Snapshot(ctx); s.Title != "" {

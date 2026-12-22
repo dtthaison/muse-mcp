@@ -56,6 +56,10 @@ const openChatID = () => (location.pathname.match(/^\/thread\/([0-9a-f-]{36})$/)
 
 async function deleteChat(id) {
   await fetch('/__deleted', { method: 'POST', body: id });
+  // The row goes first; muse leaves the chat a moment later.
+  await sleep(500);
+  if (openChatID() === id) side.querySelector('[aria-current="page"]')?.remove();
+  await sleep(700);
   location.href = '/';
 }
 
@@ -71,20 +75,22 @@ function threadMenu(button, id) {
     item.setAttribute('role', 'menuitem');
     item.textContent = label;
     if (label === 'Delete') {
-      item.addEventListener('click', () => {
+      item.addEventListener('click', async () => {
         menu.remove();
         button.setAttribute('aria-expanded', 'false');
+        button.removeAttribute('aria-controls');
+        await sleep(300);
         if (!deleteConfirm) return deleteChat(id);
         const dlg = document.createElement('div');
-        dlg.setAttribute('role', 'alertdialog');
+        dlg.setAttribute('role', 'dialog');
         const p = document.createElement('p');
-        p.textContent = 'Delete chat? This cannot be undone.';
+        p.textContent = 'Delete side chat? Deleting this side chat permanently removes it and cannot be undone.';
         const cancel = document.createElement('button');
         cancel.textContent = 'Cancel';
         cancel.addEventListener('click', () => dlg.remove());
         const ok = document.createElement('button');
         ok.textContent = 'Delete';
-        ok.addEventListener('click', () => deleteChat(id));
+        ok.addEventListener('click', () => { dlg.remove(); deleteChat(id); });
         dlg.append(p, cancel, ok);
         document.body.appendChild(dlg);
       });
