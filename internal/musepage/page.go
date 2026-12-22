@@ -39,7 +39,9 @@ const (
 	selResultVideo = `[data-testid="hatch-chat-attachment-presentation-video"] video` // other <video>s on the page are decoration
 	selResultAudio = `[data-testid="hatch-chat-attachment-presentation-audio"]`       // a player card; no <audio> until Play
 	// The chat's title is the first line of the chat switcher; muse shows
-	// "Thread" until it has named the chat.
+	// "Thread" until it has named the chat. In a wide window there is no
+	// switcher: the side chats always show, and the open chat's row has the
+	// title.
 	selChatTitle     = `[data-testid="hatch-chat-switcher-trigger"]`
 	titlePlaceholder = "Thread"
 	selAttachment    = `[data-testid^="hatch-chat-attachment-presentation-"]`
@@ -55,9 +57,8 @@ const (
 	selFileInput       = `input[type="file"]`
 	selRemoveChip      = `button[aria-label="Remove attachment"]`
 	// The chat switcher opens the side-chats panel. The open chat's row has
-	// aria-current="page"; its "More thread actions" button (Pin, Rename,
-	// Archive, Delete) only shows while the mouse is over the row, so it is
-	// clicked with real mouse events. Rows carry no chat ID.
+	// aria-current="page"; its "More thread actions" button opens a menu with
+	// Pin, Rename, Archive and Delete. Rows carry no chat ID.
 	selChatLoading = `[data-testid="chat-empty-loading"]`
 	selSidePanel   = `[data-testid="hatch-side-chats-panel-shell"]`
 	selCurrentRow  = `[data-testid="hatch-thread-row"][aria-current="page"]`
@@ -158,13 +159,14 @@ var snapshotJS = fmt.Sprintf(`(() => {
     approval: card ? { text: (card.innerText || '').trim() } : null,
     title: (() => {
       const t = document.querySelector(%[13]s);
-      const line = t ? (t.innerText || '').split('\n')[0].trim() : '';
+      const row = document.querySelector(%[15]s);
+      const line = t ? (t.innerText || '').split('\n')[0].trim() : row ? row.title.trim() : '';
       return line === %[14]s ? '' : line;
     })(),
   };
 })()`, q(selInput), q(selHydration), q(selStop), q(selAgentBubble), q(selResultImage),
 	q(selApprovalCard), mustJSON(loggedOutTexts), mustJSON(stallTexts), pendingCardJS, q(selResultVideo), q(selAttachment), q(selResultAudio),
-	q(selChatTitle), q(titlePlaceholder))
+	q(selChatTitle), q(titlePlaceholder), q(selCurrentRow+" span[title]"))
 
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 
@@ -598,8 +600,8 @@ func Decide(ctx context.Context, approve bool) error {
 	}
 }
 
-// confirmDeleteLabels match the confirm button of a delete dialog, if muse
-// shows one (unverified: the live check stopped before clicking Delete).
+// confirmDeleteLabels match the confirm button of the delete dialog (muse's
+// says "Delete").
 const confirmDeleteLabels = `^(delete|delete chat|confirm|yes)$`
 
 // DeleteOpenChat deletes the chat open in this tab, which must be chat id:
@@ -623,24 +625,41 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 			return fmt.Errorf("opening the side chats: %w", err)
 		}
 	}
-	pt, err := waitCentre(ctx, row, 5*time.Second)
-	if err != nil {
+	if _, err := waitCentre(ctx, row, 5*time.Second); err != nil {
 		return fmt.Errorf("muse shows no row for the open chat: %w", err)
 	}
-	if err := chromedp.Do(ctx, chromedp.MouseEvent(chromedp.MouseMoved, pt[0], pt[1])); err != nil {
+	// The list moves whenever another chat gets a message, so a click at a
+	// position could land on another chat's row or menu. Every step below acts
+	// on the open chat's own row, the menu that row's button opened, and only
+	// while chat id is still the open one.
+	button := fmt.Sprintf(`(location.pathname.includes(%s) ? %s?.querySelector(%s) : null)`, q(id), row, q(selRowMenu))
+	// The menu opens on pointerdown, not on click.
+	if err := waitTrue(ctx, fmt.Sprintf(`(() => {
+  const b = %s;
+  if (!b) return false;
+  if (b.getAttribute('aria-expanded') !== 'true')
+    b.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true, button: 0, pointerType: 'mouse'}));
+  return b.getAttribute('aria-expanded') === 'true';
+})()`, button), "opening the chat's menu"); err != nil {
 		return err
 	}
-	menu := fmt.Sprintf(`document.querySelector(%s)?.querySelector(%s)`, q(selCurrentRow), q(selRowMenu))
-	if err := waitClick(ctx, menu, "the chat's menu"); err != nil {
+	if err := waitTrue(ctx, fmt.Sprintf(`(() => {
+  const menu = document.getElementById(%s?.getAttribute('aria-controls') || '');
+  const item = menu && [...menu.querySelectorAll('[role=menuitem]')].find(m => m.innerText.trim() === 'Delete');
+  if (!item) return false;
+  item.click();
+  return true;
+})()`, button), "Delete in the chat's menu"); err != nil {
 		return err
 	}
-	item := `[...document.querySelectorAll('[role=menuitem]')].find(m => m.innerText.trim() === 'Delete')`
-	if err := waitClick(ctx, item, "Delete in the chat's menu"); err != nil {
-		return err
-	}
-	confirm := fmt.Sprintf(`[...document.querySelectorAll('[role=alertdialog],[role=dialog]')]
-  .flatMap(d => [...d.querySelectorAll('button')])
-  .find(b => new RegExp(%s, 'i').test(b.innerText.trim()))`, q(confirmDeleteLabels))
+	confirm := fmt.Sprintf(`(() => {
+  const b = [...document.querySelectorAll('[role=alertdialog],[role=dialog]')]
+    .flatMap(d => [...d.querySelectorAll('button')])
+    .find(b => new RegExp(%s, 'i').test(b.innerText.trim()));
+  if (!b) return false;
+  b.click();
+  return true;
+})()`, q(confirmDeleteLabels))
 	// Deleted: muse left the chat, or the open panel no longer lists it. A
 	// panel that closed with the menu proves nothing.
 	gone := fmt.Sprintf(`!location.pathname.includes(%s) || (!!document.querySelector(%s)?.getClientRects().length
@@ -653,12 +672,7 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 			return nil
 		}
 		if !confirmed {
-			if _, err := centre(ctx, confirm); err == nil {
-				if err := click(ctx, confirm); err != nil {
-					return err
-				}
-				confirmed = true
-			}
+			confirmed, _ = chromedp.Run(ctx, chromedp.Evaluate[bool](confirm))
 		}
 		if err := sleep(ctx, 200*time.Millisecond); err != nil {
 			return err
@@ -667,13 +681,13 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 	return errors.New("muse did not delete the chat; check it in muse.ai")
 }
 
-// waitChatLoaded waits until the chat switcher shows and the chat has
-// stopped loading. The composer is ready a few seconds before that.
+// waitChatLoaded waits until the chat switcher or the open chat's row shows
+// and the chat has stopped loading. The composer is ready a few seconds before that.
 func waitChatLoaded(ctx context.Context) error {
 	js := fmt.Sprintf(`(() => {
   if ([...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Try again')) return 'error';
   return document.querySelector(%s) && !document.querySelector(%s) ? 'ok' : 'wait';
-})()`, q(selChatTitle), q(selChatLoading))
+})()`, q(selChatTitle+", "+selCurrentRow), q(selChatLoading))
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		res, err := chromedp.Run(ctx, chromedp.Evaluate[string](js))
@@ -733,11 +747,24 @@ func waitCentre(ctx context.Context, el string, limit time.Duration) ([]float64,
 	}
 }
 
-func waitClick(ctx context.Context, el, what string) error {
-	if _, err := waitCentre(ctx, el, 5*time.Second); err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+// waitTrue runs js until it returns true, for up to 5 seconds.
+func waitTrue(ctx context.Context, js, what string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](js))
+		if err == nil && ok {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err == nil {
+				err = errors.New("not on the page")
+			}
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if err := sleep(ctx, 200*time.Millisecond); err != nil {
+			return err
+		}
 	}
-	return click(ctx, el)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

@@ -579,6 +579,39 @@ func TestDeleteOpenChatConfirms(t *testing.T) {
 	}
 }
 
+// openWideChat is openChat in the layout without a chat switcher.
+func openWideChat(t *testing.T) (context.Context, *fakemuse.Server) {
+	t.Helper()
+	ctx, srv := openChat(t)
+	srv.SetWideLayout(true)
+	if _, err := Open(ctx, NewChatURL(srv.URL), 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return ctx, srv
+}
+
+func TestDeleteOpenChatInWideLayout(t *testing.T) {
+	ctx, srv := openWideChat(t)
+	id := startChat(t, ctx)
+	if err := DeleteOpenChat(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.Deleted(); len(got) != 1 || got[0] != id {
+		t.Fatalf("deleted %v, want [%s]", got, id)
+	}
+}
+
+func TestChatTitleInWideLayout(t *testing.T) {
+	ctx, _ := openWideChat(t)
+	if s, _ := Snapshot(ctx); s.Title != "" {
+		t.Fatalf("title %q before there is a chat", s.Title)
+	}
+	if err := Send(ctx, "[fake:voice]"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, ctx, "the chat title", func(s State) bool { return s.Title == "Fake voice clip" })
+}
+
 func TestDeleteOpenChatWithoutConfirmation(t *testing.T) {
 	ctx, srv := openChat(t)
 	srv.SetDeleteConfirm(false)

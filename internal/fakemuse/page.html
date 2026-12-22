@@ -25,6 +25,8 @@
   The chat switcher opens a side-chats panel like muse's: the open chat's
   row has aria-current="page", and its "More thread actions" button only
   shows on hover. Its Delete asks for confirmation unless the server says not.
+  In the wide layout (SetWideLayout) the panel is always open, there is no
+  switcher, and the rows keep trading places.
 -->
 <button data-testid="hatch-chat-switcher-trigger"><div id="chat-title">Thread</div><div>Open chat and side chats</div></button>
 <div id="side" data-testid="hatch-side-chats-panel-shell" hidden></div>
@@ -61,6 +63,9 @@ function threadMenu(button, id) {
   document.querySelectorAll('[role=menu]').forEach(m => m.remove());
   const menu = document.createElement('div');
   menu.setAttribute('role', 'menu');
+  menu.id = 'menu-' + id;
+  button.setAttribute('aria-expanded', 'true');
+  button.setAttribute('aria-controls', menu.id);
   for (const label of ['Pin', 'Rename', 'Archive', 'Delete']) {
     const item = document.createElement('div');
     item.setAttribute('role', 'menuitem');
@@ -68,6 +73,7 @@ function threadMenu(button, id) {
     if (label === 'Delete') {
       item.addEventListener('click', () => {
         menu.remove();
+        button.setAttribute('aria-expanded', 'false');
         if (!deleteConfirm) return deleteChat(id);
         const dlg = document.createElement('div');
         dlg.setAttribute('role', 'alertdialog');
@@ -85,7 +91,7 @@ function threadMenu(button, id) {
     }
     menu.appendChild(item);
   }
-  button.after(menu);
+  document.body.appendChild(menu);
 }
 
 function sideRow(title, id, current) {
@@ -102,20 +108,41 @@ function sideRow(title, id, current) {
     const more = document.createElement('button');
     more.setAttribute('aria-label', 'More thread actions');
     more.textContent = '...';
-    more.addEventListener('click', e => { e.stopPropagation(); threadMenu(more, id); });
+    more.setAttribute('aria-expanded', 'false');
+    more.addEventListener('pointerdown', e => { e.stopPropagation(); threadMenu(more, id); });
     row.appendChild(more);
   }
   side.appendChild(row);
 }
 
-document.querySelector('[data-testid="hatch-chat-switcher-trigger"]').addEventListener('click', () => {
-  side.hidden = !side.hidden;
+function drawSide() {
   side.innerHTML = '';
   sideRow('Main chat', '', false);
   sideRow("Owner's chat", '00000000-0000-4000-8000-000000000000', false);
   const id = openChatID();
   if (id) sideRow(document.getElementById('chat-title').textContent, id, true);
-});
+}
+
+const severalRows = () => side.children.length > 2;
+const wideLayout = false;
+const switcher = document.querySelector('[data-testid="hatch-chat-switcher-trigger"]');
+if (wideLayout) {
+  // In a wide window muse always shows the side chats and has no switcher.
+  const title = document.getElementById('chat-title');
+  title.hidden = true;
+  document.body.appendChild(title);
+  switcher.remove();
+  side.hidden = false;
+  let drawn = '';
+  setInterval(() => {
+    const now = openChatID() + title.textContent;
+    if (now !== drawn) { drawn = now; drawSide(); }
+    // Other chats keep getting messages, so the rows keep trading places.
+    else if (severalRows()) side.insertBefore(side.lastElementChild, side.children[1]);
+  }, 50);
+} else {
+  switcher.addEventListener('click', () => { side.hidden = !side.hidden; drawSide(); });
+}
 
 window.attachedFiles = [];
 fileInput.addEventListener('change', async () => {
