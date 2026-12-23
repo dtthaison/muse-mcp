@@ -19,6 +19,7 @@ import (
 	"github.com/dtthaison/muse-mcp/internal/accounts"
 	"github.com/dtthaison/muse-mcp/internal/browser"
 	"github.com/dtthaison/muse-mcp/internal/chats"
+	"github.com/dtthaison/muse-mcp/internal/config"
 	"github.com/dtthaison/muse-mcp/internal/library"
 	"github.com/dtthaison/muse-mcp/internal/muse"
 	"github.com/dtthaison/muse-mcp/internal/musepage"
@@ -679,6 +680,9 @@ func (r *runner) print(res muse.Result, asJSON bool) {
 	}
 	for _, s := range append(append([]output.Saved{}, res.Images...), res.Videos...) {
 		fmt.Fprintf(out, "saved %s (%dx%d, %s)\n", s.Path, s.Width, s.Height, size(s.Bytes))
+		if s.Note != "" {
+			fmt.Fprintf(out, "note: %s\n", s.Note)
+		}
 	}
 	for _, s := range res.Audio {
 		fmt.Fprintf(out, "saved %s (%s)\n", s.Path, size(s.Bytes))
@@ -973,16 +977,24 @@ func (r *runner) accounts(args []string) int {
 			return r.usageErr("accounts remove needs one account name")
 		}
 		name := args[1]
-		if _, ok := f.Accounts[name]; !ok {
-			if _, implicit := f.Get(name); implicit {
-				return r.fail(fmt.Errorf("account %q is the built-in one (Chrome on this computer); there is no entry to remove", name))
-			}
+		if _, ok := f.Get(name); !ok {
 			return r.fail(f.Unknown(name))
+		}
+		if name == config.DefaultAccount {
+			if f.DefaultName() == name {
+				return r.fail(fmt.Errorf("account %q is the one used when none is named; pick another first with: muse-mcp accounts default NAME", name))
+			}
+			// It is built in, so without its entry it has to be hidden too.
+			f.NoBuiltIn = true
+		}
+		if f.Default == name && f.NoBuiltIn && len(f.Accounts) > 1 {
+			// Falling back would bring the removed "default" back.
+			return r.fail(fmt.Errorf("account %q is the one used when none is named; pick another first with: muse-mcp accounts default NAME", name))
 		}
 		delete(f.Accounts, name)
 		wasDefault := f.Default == name
 		if wasDefault {
-			f.Default = ""
+			f.Default, f.NoBuiltIn = "", false
 		}
 		if err := r.env.Accounts.Save(f); err != nil {
 			return r.fail(err)

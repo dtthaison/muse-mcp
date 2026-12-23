@@ -106,6 +106,18 @@ func TestOpenLoggedOut(t *testing.T) {
 	}
 }
 
+// A browser that was logged in before gets a page that offers that account.
+func TestOpenLoggedOutWithRememberedAccount(t *testing.T) {
+	ctx := newTab(t)
+	srv := fakemuse.New()
+	defer srv.Close()
+	srv.SetLoginPage(`<button>Log in</button><h1>Muse, AI that gets it done for you</h1><p>Log into Muse</p>
+<p>Muse</p><p>someone@example.com</p><button>Log in</button><button>Use another account</button>`)
+	if _, err := Open(ctx, NewChatURL(srv.URL), 5*time.Second); !errors.Is(err, ErrLoggedOut) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestSendImageFlow(t *testing.T) {
 	ctx, _ := openChat(t)
 	if err := Send(ctx, "[fake:image] a fox"); err != nil {
@@ -118,17 +130,92 @@ func TestSendImageFlow(t *testing.T) {
 	if !strings.HasPrefix(s.Images[0].Src, "blob:") || lastText(s) != "Here is your image." {
 		t.Fatalf("state %+v", s)
 	}
-	data, err := Download(ctx, s.Images[0].Src)
+	// The chat only shows a 32x24 preview; the original is in the viewer.
+	if s.Images[0].Width != 32 {
+		t.Fatalf("preview %+v", s.Images[0])
+	}
+	checkImage(t, ctx, s.Images[0], 10*time.Second, true, 64, 48)
+	// The viewer is closed, so the chat goes on.
+	if err := Send(ctx, "[fake:chat] thanks"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, ctx, "reply", func(s State) bool { return len(s.AgentTexts) == 2 && !s.Busy })
+}
+
+// checkImage downloads im and checks its size, and that no viewer is left open.
+func checkImage(t *testing.T, ctx context.Context, im Image, wait time.Duration, wantFull bool, w, h int) {
+	t.Helper()
+	f, err := DownloadImage(ctx, im.Src, wait)
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, err := png.Decode(bytes.NewReader(data))
+	checkFile(t, f, wantFull, w, h)
+	open, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!document.querySelector('[data-hatch-media-lightbox="true"]')`))
+	if err != nil || open || f.ViewerOpen {
+		t.Fatalf("viewer still open: %v, reported %v, %v", open, f.ViewerOpen, err)
+	}
+}
+
+func checkFile(t *testing.T, f ImageFile, wantFull bool, w, h int) {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(f.Data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := img.Bounds(); b.Dx() != 64 || b.Dy() != 48 {
-		t.Fatalf("size %v", b)
+	if b := img.Bounds(); f.Full != wantFull || b.Dx() != w || b.Dy() != h {
+		t.Fatalf("full %v, size %v; want %v, %dx%d", f.Full, b, wantFull, w, h)
 	}
+}
+
+// While a viewer that won't close shows the first image, the second one must
+// not be mistaken for it.
+func TestDownloadImageWithViewerStuckOpen(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:images-unclosable] two foxes"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "images", func(s State) bool { return len(s.Images) == 2 && !s.Busy })
+	for i, want := range []struct {
+		full bool
+		w, h int
+	}{{true, 64, 48}, {false, 40, 30}} {
+		f, err := DownloadImage(ctx, s.Images[i].Src, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f.ViewerOpen {
+			t.Fatalf("image %d: the open viewer was not reported", i)
+		}
+		checkFile(t, f, want.full, want.w, want.h)
+	}
+}
+
+func TestDownloadEachOfSeveralImages(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:images] two foxes"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "images", func(s State) bool { return len(s.Images) == 2 && !s.Busy })
+	checkImage(t, ctx, s.Images[0], 10*time.Second, true, 64, 48)
+	checkImage(t, ctx, s.Images[1], 10*time.Second, true, 80, 60)
+}
+
+func TestDownloadImageWithoutViewer(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:image-plain] a fox"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "image", func(s State) bool { return len(s.Images) == 1 && !s.Busy })
+	checkImage(t, ctx, s.Images[0], 10*time.Second, true, 64, 48)
+}
+
+func TestDownloadImageFallsBackToPreview(t *testing.T) {
+	ctx, _ := openChat(t)
+	if err := Send(ctx, "[fake:image-stuck] a fox"); err != nil {
+		t.Fatal(err)
+	}
+	s := until(t, ctx, "image", func(s State) bool { return len(s.Images) == 1 && !s.Busy })
+	checkImage(t, ctx, s.Images[0], 500*time.Millisecond, false, 32, 24)
 }
 
 func TestAttachKeepsOrder(t *testing.T) {
@@ -492,15 +579,101 @@ func TestDeleteOpenChatConfirms(t *testing.T) {
 	}
 }
 
-func TestDeleteOpenChatWithoutConfirmation(t *testing.T) {
+// openWideChat is openChat in the layout without a chat switcher.
+func openWideChat(t *testing.T) (context.Context, *fakemuse.Server) {
+	t.Helper()
 	ctx, srv := openChat(t)
-	srv.SetDeleteConfirm(false)
+	srv.SetWideLayout(true)
+	if _, err := Open(ctx, NewChatURL(srv.URL), 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return ctx, srv
+}
+
+func TestDeleteOpenChatInWideLayout(t *testing.T) {
+	ctx, srv := openWideChat(t)
 	id := startChat(t, ctx)
 	if err := DeleteOpenChat(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if got := srv.Deleted(); len(got) != 1 || got[0] != id {
 		t.Fatalf("deleted %v, want [%s]", got, id)
+	}
+}
+
+// Another dialog with a Yes or Delete button is open: only the one about
+// deleting the chat may be answered.
+func TestDeleteLeavesOtherDialogsAlone(t *testing.T) {
+	ctx, srv := openWideChat(t)
+	id := startChat(t, ctx)
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+  for (const [text, label] of [['Send this email?', 'Yes'], ['Delete this chat message?', 'Delete']]) {
+    const d = document.createElement('div');
+    d.setAttribute('role', 'dialog');
+    d.innerHTML = '<p>' + text + '</p><button>' + label + '</button>';
+    d.querySelector('button').onclick = () => fetch('/__deleted', {method: 'POST', body: 'wrong dialog: ' + text});
+    document.body.prepend(d);
+  }
+  return true;
+})()`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteOpenChat(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.Deleted(); len(got) != 1 || got[0] != id {
+		t.Fatalf("answered %q, want only %s", got, id)
+	}
+}
+
+// Nothing is reported as deleted when muse never gets to ask.
+func TestDeleteWithoutDialogOrDeletionFails(t *testing.T) {
+	ctx, srv := openWideChat(t)
+	id := startChat(t, ctx)
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => { threadMenu = (b, id) => {
+  b.setAttribute('aria-expanded', 'true');
+  b.setAttribute('aria-controls', 'dead');
+  const m = document.createElement('div');
+  m.id = 'dead';
+  m.innerHTML = '<div role="menuitem">Delete</div>';
+  m.firstChild.onclick = () => document.querySelector('[data-testid="hatch-thread-row"][aria-current="page"]').removeAttribute('aria-current');
+  document.body.appendChild(m);
+}; return true; })()`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteOpenChat(ctx, id); err == nil {
+		t.Fatal("reported a chat as deleted that is still there")
+	}
+	if got := srv.Deleted(); len(got) != 0 {
+		t.Fatalf("deleted %v", got)
+	}
+}
+
+func TestChatTitleInWideLayout(t *testing.T) {
+	ctx, _ := openWideChat(t)
+	if s, _ := Snapshot(ctx); s.Title != "" {
+		t.Fatalf("title %q before there is a chat", s.Title)
+	}
+	if err := Send(ctx, "[fake:voice]"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, ctx, "the chat title", func(s State) bool { return s.Title == "Fake voice clip" })
+}
+
+// muse has always asked before it deletes. If it stops asking, that is an
+// error to look at, not a delete to report.
+func TestDeleteOpenChatWithoutConfirmation(t *testing.T) {
+	ctx, srv := openChat(t)
+	srv.SetDeleteConfirm(false)
+	if _, err := Open(ctx, NewChatURL(srv.URL), 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	id := startChat(t, ctx)
+	if err := DeleteOpenChat(ctx, id); err == nil || !strings.Contains(err.Error(), "did not ask to confirm") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := srv.Deleted(); len(got) != 1 || got[0] != id {
+		t.Fatalf("the page still asked: deleted %v, want [%s]", got, id)
 	}
 }
 

@@ -72,6 +72,7 @@ type Server struct {
 	*httptest.Server
 	loggedOut atomic.Bool
 	noConfirm atomic.Bool
+	wide      atomic.Bool
 
 	mu      sync.Mutex
 	deleted []string
@@ -143,11 +144,14 @@ func New() *Server {
 			w.Write([]byte(brokenPage))
 			return
 		}
+		out := page
 		if s.noConfirm.Load() {
-			w.Write(bytes.Replace(page, []byte("const deleteConfirm = true;"), []byte("const deleteConfirm = false;"), 1))
-			return
+			out = bytes.Replace(out, []byte("const deleteConfirm = true;"), []byte("const deleteConfirm = false;"), 1)
 		}
-		w.Write(page)
+		if s.wide.Load() {
+			out = bytes.Replace(out, []byte("const wideLayout = false;"), []byte("const wideLayout = true;"), 1)
+		}
+		w.Write(out)
 	}))
 	return s
 }
@@ -155,6 +159,10 @@ func New() *Server {
 // SetDeleteConfirm sets whether Delete in a chat's menu asks for confirmation
 // first (it does by default).
 func (s *Server) SetDeleteConfirm(v bool) { s.noConfirm.Store(!v) }
+
+// SetWideLayout makes pages loaded from now on use muse's layout for wide
+// windows: the side chats always show and there is no chat switcher.
+func (s *Server) SetWideLayout(v bool) { s.wide.Store(v) }
 
 // Deleted lists the chat IDs deleted through the page, in order.
 func (s *Server) Deleted() []string {

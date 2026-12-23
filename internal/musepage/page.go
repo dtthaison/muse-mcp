@@ -32,10 +32,16 @@ const (
 	selStop        = `button[aria-label*="Stop" i]`
 	selAgentBubble = `div[class*="hatch-agent-bubble-bg"]`
 	selResultImage = `[data-testid="hatch-chat-attachment-presentation-image"] img`
+	// The chat shows a small preview inside a button; the button opens a
+	// viewer, which loads the original.
+	selViewer      = `[data-hatch-media-lightbox="true"]`
+	selCloseViewer = `button[aria-label="Close"]`
 	selResultVideo = `[data-testid="hatch-chat-attachment-presentation-video"] video` // other <video>s on the page are decoration
 	selResultAudio = `[data-testid="hatch-chat-attachment-presentation-audio"]`       // a player card; no <audio> until Play
 	// The chat's title is the first line of the chat switcher; muse shows
-	// "Thread" until it has named the chat.
+	// "Thread" until it has named the chat. In a wide window there is no
+	// switcher: the side chats always show, and the open chat's row has the
+	// title.
 	selChatTitle     = `[data-testid="hatch-chat-switcher-trigger"]`
 	titlePlaceholder = "Thread"
 	selAttachment    = `[data-testid^="hatch-chat-attachment-presentation-"]`
@@ -51,16 +57,17 @@ const (
 	selFileInput       = `input[type="file"]`
 	selRemoveChip      = `button[aria-label="Remove attachment"]`
 	// The chat switcher opens the side-chats panel. The open chat's row has
-	// aria-current="page"; its "More thread actions" button (Pin, Rename,
-	// Archive, Delete) only shows while the mouse is over the row, so it is
-	// clicked with real mouse events. Rows carry no chat ID.
+	// aria-current="page"; its "More thread actions" button opens a menu with
+	// Pin, Rename, Archive and Delete. Rows carry no chat ID.
 	selChatLoading = `[data-testid="chat-empty-loading"]`
 	selSidePanel   = `[data-testid="hatch-side-chats-panel-shell"]`
 	selCurrentRow  = `[data-testid="hatch-thread-row"][aria-current="page"]`
 	selRowMenu     = `button[aria-label="More thread actions"]`
-
-	textLoggedOut = "Log in or create an account"
 )
+
+// loggedOutTexts are the headings of muse's login page: the plain one, and the
+// one that offers the account this browser was logged in to before.
+var loggedOutTexts = []string{"Log in or create an account", "Log into Muse"}
 
 var stallTexts = []string{"Still sending", "Connecting..."}
 
@@ -140,7 +147,7 @@ var snapshotJS = fmt.Sprintf(`(() => {
     ready: document.readyState === 'complete' && !!input
       && (!hyd || hyd.getAttribute('data-hatch-shell-hydration-state') === 'hydrated')
       && !body.includes('Connecting...'),
-    loggedOut: !input && body.includes(%[7]s),
+    loggedOut: !input && %[7]s.some(t => body.includes(t)),
     busy: !!document.querySelector(%[3]s),
     stalled: %[8]s.some(t => body.includes(t)),
     agentTexts: [...document.querySelectorAll(%[4]s)].filter(b => !b.closest(%[11]s)).map(b => (b.innerText || '').trim()),
@@ -152,13 +159,14 @@ var snapshotJS = fmt.Sprintf(`(() => {
     approval: card ? { text: (card.innerText || '').trim() } : null,
     title: (() => {
       const t = document.querySelector(%[13]s);
-      const line = t ? (t.innerText || '').split('\n')[0].trim() : '';
+      const row = document.querySelector(%[15]s);
+      const line = t ? (t.innerText || '').split('\n')[0].trim() : row ? row.title.trim() : '';
       return line === %[14]s ? '' : line;
     })(),
   };
 })()`, q(selInput), q(selHydration), q(selStop), q(selAgentBubble), q(selResultImage),
-	q(selApprovalCard), q(textLoggedOut), mustJSON(stallTexts), pendingCardJS, q(selResultVideo), q(selAttachment), q(selResultAudio),
-	q(selChatTitle), q(titlePlaceholder))
+	q(selApprovalCard), mustJSON(loggedOutTexts), mustJSON(stallTexts), pendingCardJS, q(selResultVideo), q(selAttachment), q(selResultAudio),
+	q(selChatTitle), q(titlePlaceholder), q(selCurrentRow+" span[title]"))
 
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 
@@ -458,9 +466,9 @@ var audioSrcJS = fmt.Sprintf(`async n => {
   return '';
 }`, q(selResultAudio), q(selPlay))
 
-// Download fetches a result image, video or audio clip from inside the page.
-// Images and videos have blob: URLs; an audio clip ("audio:<n>") is played
-// to get one.
+// Download fetches a result video or audio clip from inside the page (see
+// DownloadImage for images). Videos have blob: URLs; an audio clip
+// ("audio:<n>") is played to get one.
 func Download(ctx context.Context, src string) ([]byte, error) {
 	srcJS := q(src)
 	if rest, ok := strings.CutPrefix(src, "audio:"); ok {
@@ -477,9 +485,90 @@ func Download(ctx context.Context, src string) ([]byte, error) {
 })()`, srcJS, toBase64JS)
 	b64, err := chromedp.Run(ctx, chromedp.Evaluate[string](js, chromedp.EvalAwaitPromise))
 	if err != nil {
-		return nil, fmt.Errorf("downloading image: %w", err)
+		return nil, fmt.Errorf("downloading the clip: %w", err)
 	}
 	return base64.StdEncoding.DecodeString(b64)
+}
+
+// fullImageJS opens the result image whose preview is at src, reads the
+// original as base64 (full: true) and closes the viewer again. When the
+// original can't be had within waitMs it returns the preview (full: false).
+// An image that is not a button has no viewer: the chat already shows the
+// original.
+var fullImageJS = fmt.Sprintf(`async (src, waitMs) => {
+  const read = %[1]s;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const srcOf = i => i.currentSrc || i.src || '';
+  const viewer = () => document.querySelector(%[3]s);
+  // Closing takes about a second; a second click too early could undo it.
+  const closeViewer = async () => {
+    for (let t = 0, next = 0; viewer() && t < 5000; t += 100) {
+      const close = viewer().querySelector(%[4]s);
+      if (close && t >= next) { close.click(); next = t + 2000; }
+      await sleep(100);
+    }
+  };
+  const previewOnly = async () => ({ data: await read(src), full: false, viewerOpen: !!viewer() });
+
+  await closeViewer(); // one left open would hide this image and offer another one's original
+  const preview = [...document.querySelectorAll(%[2]s)].find(i => srcOf(i) === src);
+  if (viewer() || !preview) return previewOnly();
+  const open = preview.closest('button');
+  if (!open) return { data: await read(src), full: true, viewerOpen: false };
+
+  const width = i => i.getBoundingClientRect().width;
+  const drawn = i => i.complete && i.naturalWidth > 0 && width(i) > 0;
+  const usable = () => drawn(preview) && !open.disabled;
+  for (let t = 0; !usable() && t < waitMs; t += 100) await sleep(100);
+  if (!usable()) return previewOnly();
+  // The viewer also holds the preview, a blurred copy of it and a strip of
+  // small copies. The original is the image that is new to the page and no
+  // smaller, in pixels or on screen, than the preview.
+  const known = new Set([...document.images].map(srcOf));
+  const minShown = width(preview), minPixels = preview.naturalWidth;
+  const original = () => [...document.querySelectorAll(%[3]s + ' img')].find(i =>
+    srcOf(i).startsWith('blob:') && !known.has(srcOf(i)) && drawn(i) && width(i) >= minShown && i.naturalWidth >= minPixels);
+  open.click();
+  // The original gets its own full wait, so the viewer has time to appear and
+  // can't open after this has returned.
+  const end = Date.now() + waitMs;
+  let data = null;
+  while (data === null && Date.now() < end) {
+    const i = original();
+    // muse may swap the image while it is read; then look again.
+    if (i) data = await read(srcOf(i)).catch(() => null);
+    if (data === null) await sleep(100);
+  }
+  await closeViewer();
+  return data === null ? previewOnly() : { data, full: true, viewerOpen: !!viewer() };
+}`, toBase64JS, q(selResultImage), q(selViewer), q(selCloseViewer))
+
+// ImageFile is a downloaded result image.
+type ImageFile struct {
+	Data []byte
+	// Full is false when muse did not load the original in time and Data is
+	// only the chat's small preview.
+	Full bool
+	// ViewerOpen means muse's viewer would not close. It covers the chat and
+	// has a text box of its own, so the page must not be used again.
+	ViewerOpen bool
+}
+
+// DownloadImage fetches the original of the result image that the chat shows
+// at src, waiting up to wait for muse to load it.
+func DownloadImage(ctx context.Context, src string, wait time.Duration) (ImageFile, error) {
+	type result struct {
+		Data       string `json:"data"`
+		Full       bool   `json:"full"`
+		ViewerOpen bool   `json:"viewerOpen"`
+	}
+	js := fmt.Sprintf(`(%s)(%s, %d)`, fullImageJS, q(src), wait.Milliseconds())
+	r, err := chromedp.Run(ctx, chromedp.Evaluate[result](js, chromedp.EvalAwaitPromise))
+	if err != nil {
+		return ImageFile{}, fmt.Errorf("downloading image: %w", err)
+	}
+	data, err := base64.StdEncoding.DecodeString(r.Data)
+	return ImageFile{Data: data, Full: r.Full, ViewerOpen: r.ViewerOpen}, err
 }
 
 // Decide clicks Approve or Deny on the approval card.
@@ -511,8 +600,8 @@ func Decide(ctx context.Context, approve bool) error {
 	}
 }
 
-// confirmDeleteLabels match the confirm button of a delete dialog, if muse
-// shows one (unverified: the live check stopped before clicking Delete).
+// confirmDeleteLabels match the confirm button of the delete dialog (muse's
+// says "Delete").
 const confirmDeleteLabels = `^(delete|delete chat|confirm|yes)$`
 
 // DeleteOpenChat deletes the chat open in this tab, which must be chat id:
@@ -524,7 +613,7 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if open, _ := ThreadID(st.URL); open != id {
+	if open, ok := ThreadID(st.URL); !ok || open != id {
 		return fmt.Errorf("the tab shows %s, not chat %s; nothing was deleted", st.URL, id)
 	}
 	if err := waitChatLoaded(ctx); err != nil {
@@ -536,57 +625,81 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 			return fmt.Errorf("opening the side chats: %w", err)
 		}
 	}
-	pt, err := waitCentre(ctx, row, 5*time.Second)
-	if err != nil {
+	if _, err := waitCentre(ctx, row, 5*time.Second); err != nil {
 		return fmt.Errorf("muse shows no row for the open chat: %w", err)
 	}
-	if err := chromedp.Do(ctx, chromedp.MouseEvent(chromedp.MouseMoved, pt[0], pt[1])); err != nil {
+	// The list moves whenever another chat gets a message, so a click at a
+	// position could land on another chat's row or menu. Every step below acts
+	// on the open chat's own row, the menu that row's button opened, and only
+	// while chat id is still the open one.
+	button := fmt.Sprintf(`(location.pathname.includes(%s) ? %s?.querySelector(%s) : null)`, q(id), row, q(selRowMenu))
+	// The menu opens on pointerdown, not on click.
+	if err := waitTrue(ctx, fmt.Sprintf(`(() => {
+  const b = %s;
+  if (!b) return false;
+  if (b.getAttribute('aria-expanded') !== 'true')
+    b.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true, button: 0, pointerType: 'mouse'}));
+  return b.getAttribute('aria-expanded') === 'true';
+})()`, button), "opening the chat's menu"); err != nil {
 		return err
 	}
-	menu := fmt.Sprintf(`document.querySelector(%s)?.querySelector(%s)`, q(selCurrentRow), q(selRowMenu))
-	if err := waitClick(ctx, menu, "the chat's menu"); err != nil {
+	if err := waitTrue(ctx, fmt.Sprintf(`(() => {
+  const b = %s;
+  const menu = b?.getAttribute('aria-expanded') === 'true' && document.getElementById(b.getAttribute('aria-controls') || '');
+  const item = menu && [...menu.querySelectorAll('[role=menuitem]')].find(m => m.innerText.trim() === 'Delete');
+  if (!item) return false;
+  item.click();
+  return true;
+})()`, button), "Delete in the chat's menu"); err != nil {
 		return err
 	}
-	item := `[...document.querySelectorAll('[role=menuitem]')].find(m => m.innerText.trim() === 'Delete')`
-	if err := waitClick(ctx, item, "Delete in the chat's menu"); err != nil {
-		return err
-	}
-	confirm := fmt.Sprintf(`[...document.querySelectorAll('[role=alertdialog],[role=dialog]')]
-  .flatMap(d => [...d.querySelectorAll('button')])
-  .find(b => new RegExp(%s, 'i').test(b.innerText.trim()))`, q(confirmDeleteLabels))
-	// Deleted: muse left the chat, or the open panel no longer lists it. A
-	// panel that closed with the menu proves nothing.
-	gone := fmt.Sprintf(`!location.pathname.includes(%s) || (!!document.querySelector(%s)?.getClientRects().length
-  && !document.querySelector(%s) && !document.querySelector('[role=alertdialog],[role=dialog]'))`,
+	// Only the dialog that asks about deleting a chat is answered; any other
+	// one that happens to be open is left alone.
+	confirm := fmt.Sprintf(`(() => {
+  if (!location.pathname.includes(%s)) return false;
+  const b = [...document.querySelectorAll('[role=alertdialog],[role=dialog]')]
+    .filter(d => /^\s*delete (side )?chat\?/i.test(d.innerText))
+    .flatMap(d => [...d.querySelectorAll('button')])
+    .find(b => new RegExp(%s, 'i').test(b.innerText.trim()) && !b.disabled && b.getClientRects().length > 0);
+  if (!b) return false;
+  b.click();
+  return true;
+})()`, q(id), q(confirmDeleteLabels))
+	// muse first drops the chat's row, then leaves the chat for its home page.
+	// A row that is missing because the panel closed proves nothing.
+	left := fmt.Sprintf(`location.pathname === '/' && !!document.querySelector(%s)`, q(selInput))
+	rowGone := fmt.Sprintf(`location.pathname.includes(%s) && !!document.querySelector(%s)?.getClientRects().length
+  && !document.querySelector(%s) && !document.querySelector('[role=alertdialog],[role=dialog]')`,
 		q(id), q(selSidePanel), q(selCurrentRow))
+	done := `(` + left + `) || (` + rowGone + `)`
 	confirmed := false
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if done, err := chromedp.Run(ctx, chromedp.Evaluate[bool](gone)); err == nil && done {
-			return nil
-		}
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		// Neither sign means anything before the delete was confirmed.
 		if !confirmed {
-			if _, err := centre(ctx, confirm); err == nil {
-				if err := click(ctx, confirm); err != nil {
-					return err
-				}
-				confirmed = true
+			if confirmed, _ = chromedp.Run(ctx, chromedp.Evaluate[bool](confirm)); confirmed {
+				deadline = time.Now().Add(15 * time.Second)
 			}
+		} else if ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](done)); err == nil && ok {
+			return nil
 		}
 		if err := sleep(ctx, 200*time.Millisecond); err != nil {
 			return err
 		}
 	}
+	if !confirmed {
+		return errors.New("muse did not ask to confirm the delete; check the chat in muse.ai")
+	}
 	return errors.New("muse did not delete the chat; check it in muse.ai")
 }
 
-// waitChatLoaded waits until the chat switcher shows and the chat has
-// stopped loading. The composer is ready a few seconds before that.
+// waitChatLoaded waits until the chat switcher or the open chat's row shows
+// and the chat has stopped loading. The composer is ready a few seconds before that.
 func waitChatLoaded(ctx context.Context) error {
 	js := fmt.Sprintf(`(() => {
   if ([...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Try again')) return 'error';
-  return document.querySelector(%s) && !document.querySelector(%s) ? 'ok' : 'wait';
-})()`, q(selChatTitle), q(selChatLoading))
+  const shown = [...document.querySelectorAll(%s)].some(e => e.getClientRects().length > 0);
+  return shown && !document.querySelector(%s) ? 'ok' : 'wait';
+})()`, q(selChatTitle+", "+selCurrentRow), q(selChatLoading))
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		res, err := chromedp.Run(ctx, chromedp.Evaluate[string](js))
@@ -623,8 +736,8 @@ func centre(ctx context.Context, el string) ([]float64, error) {
 	return pt, nil
 }
 
-// click clicks the middle of el with real mouse events (muse's menus ignore
-// a scripted click).
+// click clicks the middle of el with real mouse events. Only for things that stay
+// in place: rows in the list of chats move.
 func click(ctx context.Context, el string) error {
 	pt, err := centre(ctx, el)
 	if err != nil {
@@ -646,11 +759,24 @@ func waitCentre(ctx context.Context, el string, limit time.Duration) ([]float64,
 	}
 }
 
-func waitClick(ctx context.Context, el, what string) error {
-	if _, err := waitCentre(ctx, el, 5*time.Second); err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+// waitTrue runs js until it returns true, for up to 5 seconds.
+func waitTrue(ctx context.Context, js, what string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](js))
+		if err == nil && ok {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err == nil {
+				err = errors.New("not on the page")
+			}
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if err := sleep(ctx, 200*time.Millisecond); err != nil {
+			return err
+		}
 	}
-	return click(ctx, el)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

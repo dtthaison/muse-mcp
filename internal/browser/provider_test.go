@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -348,9 +349,8 @@ func TestProviderStopKillsWhatTheProviderLeftBehind(t *testing.T) {
 				t.Fatalf("stop took %s", d)
 			}
 			waitFor(t, "the leftover process to be gone", func() bool { return syscall.Kill(child, 0) != nil })
-			if groupAlive(p.cmd.Process.Pid) {
-				t.Fatal("the provider's process group is not empty after stop")
-			}
+			// Killed processes stay in the group until the system collects them.
+			waitFor(t, "the provider's process group to be empty", func() bool { return !groupAlive(p.cmd.Process.Pid) })
 		})
 	}
 }
@@ -520,16 +520,21 @@ func startDebugChrome(t *testing.T) (string, func()) {
 	dir := t.TempDir()
 	cmd := exec.Command(exe, "--headless=new", "--remote-debugging-port=0", "--user-data-dir="+dir,
 		"--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank")
-	cmd.Stdout, cmd.Stderr = nil, nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
-	kill := func() {
-		cmd.Process.Kill()
+	kill := sync.OnceFunc(func() {
+		// The whole group: Chrome's helpers outlive it for a moment and still
+		// write to the profile, which would fail the removal of the temp dir.
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-done
-	}
+		for end := time.Now().Add(10 * time.Second); os.RemoveAll(dir) != nil && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 	t.Cleanup(kill)
 	var port string
 	waitFor(t, "Chrome's DevToolsActivePort", func() bool {

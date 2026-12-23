@@ -79,11 +79,17 @@ Video and text-to-speech were added later as experimental tools (§3a).
     with a `blob:` src. They are **not** inside the agent bubble (the first
     spike assumed they were and missed the result). Download by running `fetch(blobUrl)` in the page and returning
     base64. Results were `image/webp`, 1920×1280, about 400 KB.
+    **Changed by 2026-12-22:** the chat now shows only a small preview (498 px
+    wide for a square image) inside a button. The button opens a viewer
+    (`[data-hatch-media-lightbox="true"]`) that shows the preview first and the
+    original (1600×1600) about a second later, under a new `blob:` URL (§4.8).
   - Approval card: `[data-testid="hatch-inline-approval-card"]`. Deny is a
     button matching `/^(deny|decline|reject|don.t allow)$/i`. **The Approve
     button's label is unverified**: no approval came up in the spike.
   - Logged out: navigating anywhere lands on `https://muse.ai/` with the text
-    "Log in or create an account".
+    "Log in or create an account". A browser that was logged in before gets
+    "Log into Muse" instead, with the old account, "Log in" and "Use another
+    account" (seen 2026-12-22).
 - **Timing:** about 35 to 50 seconds from send to finished image. Chat replies
   stream in over a few seconds.
 - **Consistency works:** attaching the first image and saying "this exact same
@@ -157,14 +163,20 @@ Video and text-to-speech were added later as experimental tools (§3a).
 - **Deleting a chat:** the chat switcher opens the side-chats panel. Its
   rows (`hatch-thread-row`) carry no chat ID and list only some chats, but
   the open chat's row has `aria-current="page"`. That row's "More thread
-  actions" button only shows while the mouse is over the row and opens Pin,
-  Rename, Archive and Delete; it needs real mouse events. A message's "More
-  options" menu also has a Delete, for that message only. What muse does
-  after Delete (a confirmation dialog or not, where it goes) wasn't watched,
-  so muse-mcp clicks a confirm button if a dialog shows one and counts the
-  chat as deleted once muse leaves it or the open panel stops listing it.
-  Checked live with `muse-mcp chats delete` on 2026-10-29: the chat was
-  deleted, and opening it afterwards shows "Something went wrong". muse-mcp deletes only chats in chats.json, and only when asked.
+  actions" button opens Pin, Rename, Archive and Delete, on `pointerdown`
+  rather than click. The rows move whenever another chat gets a message, so
+  muse-mcp never clicks them by position: it acts on the open chat's own row
+  and on the menu that row's button opened (`aria-controls`). A message's "More
+  options" menu also has a Delete, for that message only. After Delete
+  (watched on 2026-12-22) a dialog asks "Delete side chat?" with Cancel and
+  Delete; then the row goes after about half a second and muse moves to `/`
+  after about two. muse-mcp answers only that dialog, and counts the chat as
+  deleted only after it confirmed and then saw one of those two signs. No
+  such dialog within 15 seconds is an error. Opening a deleted chat shows
+  "Something went wrong". In a wide window the side chats are now always open
+  and there is no chat switcher, so the open chat's row stands in for it, for
+  its title too. muse-mcp deletes only chats in chats.json, and only when
+  asked.
 - A chat muse can't open (for example one deleted in muse) shows "Something went wrong" with "Try again" and
   `chat-empty-loading`, and no chat switcher. The composer is ready seconds
   before a chat's messages and switcher are, so the delete waits for the
@@ -266,7 +278,11 @@ account: `default` keeps `<root>/chrome-profile`, `chats.json` and `lock`; any
 other account uses `<root>/accounts/<name>/{chrome-profile,chats.json,lock}`.
 `library/`, `voices.csv` and the log stay shared. `muse-mcp accounts` lists,
 `accounts default N` sets the default, `accounts remove N` removes the entry
-only (never muse, the browser or the account's state directory). `login
+only (never muse, the browser or the account's state directory). Removing
+`default` also hides the implicit one (`no_builtin_default`) and needs another
+default account; `login --account default --browser local` brings it back.
+While it is hidden, the default account can only be removed once another one is
+picked, or when it is the last. `login
 --account N --browser SPEC|--browser-cmd "…"` validates the spec, checks that
 the provider is installed, saves the account and then logs in.
 
@@ -425,6 +441,11 @@ single Go file) so it can be tuned from live testing.
 
 ### 4.8 Saving images
 
+- The chat only holds a preview of each image, so muse-mcp opens the image in
+  muse's viewer, saves the original from there and closes the viewer. If the
+  original hasn't loaded after 30 seconds, it saves the preview and says so in
+  the image's `note`, because the image has already used quota. An image that
+  isn't a button (muse's older layout) is saved straight from the chat.
 - `output_path` is required. The extension picks the format: `.webp` is written
   as-is; `.png` and `.jpg`/`.jpeg` are converted. Missing directories are
   created. An existing file is never overwritten: add `-1`, `-2`, and so on, and

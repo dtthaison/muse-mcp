@@ -387,6 +387,7 @@ muse-mcp image --account sg1 -o a.png "a cat"
 muse-mcp accounts                     # name, browser, and * for the default
 muse-mcp accounts default sg1
 muse-mcp accounts remove sg1          # removes the entry only; never touches muse or the browser
+muse-mcp accounts remove default      # hides the built-in local Chrome account, once another one is the default
 ```
 
 ### Browser specs
