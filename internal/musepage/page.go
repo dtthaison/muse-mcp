@@ -676,7 +676,9 @@ func DeleteOpenChat(ctx context.Context, id string) error {
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
 		// Neither sign means anything before the delete was confirmed.
 		if !confirmed {
-			confirmed, _ = chromedp.Run(ctx, chromedp.Evaluate[bool](confirm))
+			if confirmed, _ = chromedp.Run(ctx, chromedp.Evaluate[bool](confirm)); confirmed {
+				deadline = time.Now().Add(15 * time.Second)
+			}
 		} else if ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](done)); err == nil && ok {
 			return nil
 		}
